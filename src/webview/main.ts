@@ -18,6 +18,7 @@ import mark from 'markdown-it-mark';
 import sub from 'markdown-it-sub';
 import sup from 'markdown-it-sup';
 import taskLists from 'markdown-it-task-lists';
+import { tagTaskMarkers } from '../taskMarkers.js';
 import { light as lightEmojiPlugin } from 'markdown-it-emoji';
 import lightEmojiNames from 'markdown-it-emoji/lib/data/light.mjs';
 import type {
@@ -2076,7 +2077,11 @@ function renderPreview(): void {
   window.clearTimeout(previewTimer);
   const renderVersion = ++previewRenderVersion;
   const renderer = clientRenderer ??= createClientRenderer();
-  const rendered = renderer.render(prepareMarkdownForPreview(view.state.doc.toString()));
+  const source = view.state.doc.toString();
+  const environment = {};
+  const tokens = renderer.parse(prepareMarkdownForPreview(source), environment);
+  const taskOffsets = tagTaskMarkers(tokens, source, 'data-markda-task');
+  const rendered = renderer.renderer.render(tokens, renderer.options, environment);
   preview.innerHTML = DOMPurify.sanitize(rendered, {
     USE_PROFILES: { html: true, svg: true },
     ADD_ATTR: ['target', 'data-href', 'aria-label'],
@@ -2085,7 +2090,7 @@ function renderPreview(): void {
   });
   removeUnsafeHtmlNodes(preview, true);
   secureRenderedHtml(preview);
-  wirePreviewTasks();
+  wirePreviewTasks(taskOffsets);
   wirePreviewNavigation();
   void renderMathPlaceholders(renderVersion);
   void renderMermaidBlocks(renderVersion);
@@ -2106,31 +2111,26 @@ function wirePreviewNavigation(): void {
   });
 }
 
-function wirePreviewTasks(): void {
-  const offsets = taskMarkerOffsets(view.state.doc.toString());
-  preview.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox').forEach((checkbox, index) => {
-    const from = offsets[index];
-    if (from === undefined) return;
+function wirePreviewTasks(offsets: readonly number[]): void {
+  const documentLength = view.state.doc.length;
+  preview.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox').forEach((checkbox) => {
+    const index = Number(checkbox.dataset['markdaTask'] ?? Number.NaN);
+    checkbox.removeAttribute('data-markda-task');
+    const from = Number.isInteger(index) ? offsets[index] : undefined;
+    if (from === undefined || from >= documentLength) return;
     checkbox.disabled = false;
     checkbox.addEventListener('change', () => {
+      // The document may have changed since this preview was rendered. Only
+      // flip the marker if it still is one; otherwise refresh the preview.
+      const current = view.state.doc.sliceString(from - 1, from + 2);
+      if (!/^\[[ xX]\]$/u.test(current)) {
+        checkbox.checked = !checkbox.checked;
+        renderPreview();
+        return;
+      }
       view.dispatch({ changes: { from, to: from + 1, insert: checkbox.checked ? 'x' : ' ' } });
     });
   });
-}
-
-function taskMarkerOffsets(source: string): number[] {
-  const offsets: number[] = [];
-  let position = 0;
-  let fenced = false;
-  for (const line of source.split('\n')) {
-    if (/^\s*```/u.test(line)) fenced = !fenced;
-    else if (!fenced) {
-      const match = line.match(/^(\s*[-+*]\s+\[)([ xX])\]/u);
-      if (match) offsets.push(position + (match[1]?.length ?? 0));
-    }
-    position += line.length + 1;
-  }
-  return offsets;
 }
 
 function schedulePreviewRender(): void {
