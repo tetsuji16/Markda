@@ -1,0 +1,61 @@
+name: Create GitHub Release
+
+# After the Marketplace publish succeeds on main, tag the commit that set the
+# package.json version and create a GitHub Release whose notes are that
+# version's CHANGELOG entry. Versions that already have a tag are skipped, so
+# ordinary pushes to main do nothing. It can also be run by hand.
+on:
+  workflow_run:
+    workflows: [Publish to VS Code Marketplace]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: github-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Only main is released: a manual run from another branch, or a publish
+    # run that did not succeed, does nothing.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Create tag and release for the package version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          tag="v${version}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null || gh release view "${tag}" >/dev/null 2>&1; then
+            echo "${tag} already exists; nothing to do."
+            exit 0
+          fi
+
+          # Tag the commit that introduced this version, not a later commit.
+          target="$(git log -1 --format=%H -G"\"version\": \"${version//./\\.}\"" -- package.json)"
+          target="${target:-$(git rev-parse HEAD)}"
+
+          # Release notes: the CHANGELOG section for this version.
+          awk -v v="${version}" '
+            /^## / { if (found) exit; if ($2 == v) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "CHANGELOG.md has no entry for ${version}." >&2
+            exit 1
+          fi
+
+          gh release create "${tag}" --target "${target}" --title "Markda ${version}" --notes-file release-notes.md
