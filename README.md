@@ -18,7 +18,7 @@ Markda 0.1 is a preview release.
 2. Open a Markdown file. If it opens in VS Code’s standard text editor, select **Open with markda** in the editor title, run **Markda: Open with Markda**, or choose **Reopen Editor With… → Markda** from the editor tab menu.
 3. Edit the rendered document. Use the `</>` button or **Markda: Toggle Source Code Mode** whenever you want to work with the Markdown source.
 
-Markda supports `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdwn`, and `.txt` files. Use **Markda: Change File Encoding** from the editor title menu to guess or select an encoding and reopen the current file. Save or discard changes before reopening; automatic detection may be inaccurate and can be retried manually. To return to VS Code's built-in editor, use **Reopen with Another Editor** in the Markda editor title.
+Markda opens `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, and `.mdwn` files by default. `.txt` files open in VS Code's text editor; to edit one in Markda, use **Open with markda** in the editor title or the Explorer context menu, or associate `.txt` with Markda as described below. Use **Markda: Change File Encoding** from the editor title menu to guess or select an encoding and reopen the current file. Save or discard changes before reopening; automatic detection may be inaccurate and can be retried manually. To return to VS Code's built-in editor, use **Reopen with Another Editor** in the Markda editor title.
 
 ![Markda — edit the rendered document while keeping clean, portable Markdown source](media/marketing/marketplace-hero.png)
 
@@ -116,7 +116,7 @@ By default, remote resources require confirmation and unsafe HTML is disabled. I
 ## Requirements and scope
 
 - VS Code Desktop 1.100 or later
-- Local or remote desktop extension hosts; this release is not a web extension for `vscode.dev`
+- Local VS Code Desktop workspaces only. Markda turns itself off in Remote SSH, WSL, Dev Containers, and Codespaces windows, and it is not a web extension for `vscode.dev`
 - HTML and PDF export are supported. Other formats can be configured as external export targets; their conversion tools are not bundled.
 - The extension UI is localized for English, Arabic, German, Spanish, French, Japanese, Korean, Brazilian Portuguese, Russian, Simplified Chinese, and Traditional Chinese. VS Code uses the display language selected in its settings.
 

@@ -6,7 +6,9 @@ import sup from 'markdown-it-sup';
 import taskLists from 'markdown-it-task-lists';
 import { full as emoji } from 'markdown-it-emoji';
 import katex from 'katex';
-import { collectMathReferences, installDocumentFeatures, prepareMathExpression } from './markdownFeatures.js';
+import {
+  collectMathReferences, inlineMathEnd, installDocumentFeatures, normalizeMathBlocks, prepareMathExpression,
+} from './markdownFeatures.js';
 
 export interface RenderOptions {
   breaks?: boolean;
@@ -29,8 +31,7 @@ export function createMarkdownRenderer(options: RenderOptions = {}): MarkdownIt 
   installDocumentFeatures(renderer);
   let mathReferences = collectMathReferences('');
   renderer.inline.ruler.after('escape', 'markda_math_inline', (state, silent) => {
-    if (state.src[state.pos] !== '$' || state.src[state.pos + 1] === '$') return false;
-    const end = state.src.indexOf('$', state.pos + 1);
+    const end = inlineMathEnd(state.src, state.pos, state.posMax);
     if (end < 0) return false;
     if (!silent) {
       const token = state.push('markda_math_inline', 'math', 0);
@@ -63,10 +64,6 @@ export function createMarkdownRenderer(options: RenderOptions = {}): MarkdownIt 
     return defaultLinkOpen(tokens, index, renderOptions, env, self);
   };
   return renderer;
-}
-
-function normalizeMathBlocks(source: string): string {
-  return source.replace(/^\$\$[ \t]*\r?\n([\s\S]*?)\r?\n\$\$[ \t]*$/gmu, (_match, expression: string) => `\`\`\`math\n${expression}\n\`\`\``);
 }
 
 function renderMath(

@@ -13,7 +13,8 @@ import { changeEncoding } from './encoding.js';
 import { FileProvider } from './fileProvider.js';
 import { OutlineProvider } from './outlineProvider.js';
 import type { Heading } from './protocol.js';
-import { getStatistics } from './statistics.js';
+import { analyzeDocument, getStatistics } from './statistics.js';
+import { headingEdit, locateHeading, moveHeadingSectionEdit, type HeadingOperation } from './headingEdits.js';
 import { LinkService } from './linkService.js';
 import { getDocumentTemplates, renderTemplate } from './templates.js';
 
@@ -45,6 +46,8 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   context.subscriptions.push(
+    outline,
+    files,
     editor,
     links,
     backlinks,
@@ -83,9 +86,9 @@ export function activate(context: vscode.ExtensionContext): void {
     register('markda.showFiles', () => vscode.commands.executeCommand('markda.files.focus')),
     register('markda.filterOutline', async () => outline.setFilter(await vscode.window.showInputBox({ prompt: vscode.l10n.t('Filter headings'), placeHolder: vscode.l10n.t('Heading text') }) ?? '')),
     register('markda.clearOutlineFilter', () => outline.setFilter('')),
-    register('markda.renameHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), itemHeading(item), 'rename')),
-    register('markda.promoteHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), itemHeading(item), 'promote')),
-    register('markda.demoteHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), itemHeading(item), 'demote')),
+    register('markda.renameHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), outline.getHeadings(), itemHeading(item), 'rename')),
+    register('markda.promoteHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), outline.getHeadings(), itemHeading(item), 'promote')),
+    register('markda.demoteHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), outline.getHeadings(), itemHeading(item), 'demote')),
     register('markda.moveHeadingUp', (item: { heading?: Heading } | Heading) => moveHeadingSection(editor.getActiveDocument(), outline.getHeadings(), itemHeading(item), -1)),
     register('markda.moveHeadingDown', (item: { heading?: Heading } | Heading) => moveHeadingSection(editor.getActiveDocument(), outline.getHeadings(), itemHeading(item), 1)),
     register('markda.searchWorkspace', () => vscode.commands.executeCommand('workbench.action.findInFiles')),
@@ -319,12 +322,10 @@ async function deleteMarkdownFile(uri: vscode.Uri | undefined, files: FileProvid
 async function auditDocumentImages(document?: vscode.TextDocument): Promise<void> {
   if (!document) return;
   const folder = path.dirname(document.uri.fsPath);
-  const localSources = [...document.getText().matchAll(/!\[[^\]]*\]\((?:<)?([^)\s>]+)(?:>)?(?:\s+["'][^"']*["'])?\)/gu)]
-    .map((match) => match[1]!)
-    .filter((source) => !/^(?:https?:|data:|#)/iu.test(source))
-    .map((source) => {
-      try { return decodeURIComponent(source.replace(/\\([() ])/gu, '$1')); } catch { return source; }
-    });
+  // The audit parses Markdown; load it with the link bundle so the parser stays
+  // out of the activation bundle.
+  const { localImageSources, namesMentioned } = await import('./workspaceLinks.js');
+  const localSources = localImageSources(document.getText());
   const missing: string[] = [];
   for (const source of localSources) {
     try { await vscode.workspace.fs.stat(vscode.Uri.file(path.resolve(folder, source))); }
@@ -343,6 +344,16 @@ async function auditDocumentImages(document?: vscode.TextDocument): Promise<void
       .map(([name]) => vscode.Uri.file(path.join(assetFolder, name)))
       .filter((uri) => !used.has(uri.fsPath.toLocaleLowerCase()));
   } catch { /* An asset folder is optional. */ }
+  // Other documents may share this asset folder. Keep any file whose name
+  // appears in one of them, and offer nothing when they cannot all be read.
+  if (unused.length) {
+    const others = await otherDocumentTexts(document);
+    if (others === undefined) unused = [];
+    else {
+      const mentioned = namesMentioned(unused.map((uri) => path.basename(uri.fsPath)), others);
+      unused = unused.filter((uri) => !mentioned.has(path.basename(uri.fsPath)));
+    }
+  }
   const summary = vscode.l10n.t('{0} missing image references · {1} unused asset files', missing.length, unused.length);
   const review = unused.length ? vscode.l10n.t('Review Unused') : undefined;
   const selected = await vscode.window.showInformationMessage(summary, ...(review ? [review] : []));
@@ -354,66 +365,79 @@ async function auditDocumentImages(document?: vscode.TextDocument): Promise<void
   for (const item of picked) await vscode.workspace.fs.delete(item.uri, { useTrash: true });
 }
 
+/** Reads the other Markdown documents that could use the same images, or returns undefined when any cannot be read. */
+async function otherDocumentTexts(document: vscode.TextDocument): Promise<string[] | undefined> {
+  const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+  const pattern = workspaceFolder
+    ? new vscode.RelativePattern(workspaceFolder, '**/*.{md,markdown,mdown,mkd,mkdn,mdwn,txt}')
+    : new vscode.RelativePattern(vscode.Uri.file(path.dirname(document.uri.fsPath)), '*.{md,markdown,mdown,mkd,mkdn,mdwn,txt}');
+  try {
+    const uris = await vscode.workspace.findFiles(pattern, '**/{node_modules,.git}/**', 5001);
+    if (uris.length > 5000) return undefined;
+    const texts: string[] = [];
+    for (const uri of uris) {
+      if (uri.toString() === document.uri.toString()) continue;
+      const open = vscode.workspace.textDocuments.find((item) => item.uri.toString() === uri.toString());
+      texts.push(open ? open.getText() : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8'));
+    }
+    return texts;
+  } catch {
+    return undefined;
+  }
+}
+
 async function editHeading(
   document: vscode.TextDocument | undefined,
-  heading: Heading | undefined,
-  operation: 'rename' | 'promote' | 'demote',
+  snapshot: readonly Heading[],
+  target: Heading | undefined,
+  operation: HeadingOperation,
 ): Promise<void> {
-  if (!document || !heading) return;
-  const line = document.lineAt(document.positionAt(heading.from).line);
-  const atx = line.text.match(/^(\s{0,3})(#{1,6})(\s+)(.*?)(\s+#*\s*)$/u);
-  const level = atx?.[2]?.length ?? heading.level;
-  let replacement = line.text;
-  if (operation === 'rename') {
-    const value = await vscode.window.showInputBox({ prompt: vscode.l10n.t('Rename heading'), value: heading.text });
-    if (value === undefined || !value.trim()) return;
-    replacement = atx
-      ? `${atx[1]}${atx[2]}${atx[3]}${value.trim()}${atx[5]}`
-      : value.trim();
-  } else {
-    const next = operation === 'promote' ? Math.max(1, level - 1) : Math.min(6, level + 1);
-    if (next === level) return;
-    replacement = atx
-      ? `${atx[1]}${'#'.repeat(next)}${atx[3]}${atx[4]}${atx[5]}`
-      : `${'#'.repeat(next)} ${line.text}`;
+  if (!document || !target) return;
+  const version = document.version;
+  const heading = locateHeading(analyzeDocument(document.getText()).headings, snapshot, target);
+  if (!heading) {
+    void vscode.window.showWarningMessage(vscode.l10n.t('markda: The heading changed. Try again from the updated outline.'));
+    return;
   }
+  let value: string | undefined;
+  if (operation === 'rename') {
+    value = await vscode.window.showInputBox({ prompt: vscode.l10n.t('Rename heading'), value: heading.text });
+    if (value === undefined || !value.trim()) return;
+  }
+  // The input box is asynchronous; re-resolve the heading if the document
+  // changed meanwhile so the edit never lands on a different line.
+  const current = document.version === version
+    ? heading
+    : locateHeading(analyzeDocument(document.getText()).headings, snapshot, target);
+  if (!current) return;
+  const text = document.getText();
+  const change = headingEdit(text, current, operation, value);
+  if (!change) return;
   const edit = new vscode.WorkspaceEdit();
-  edit.replace(document.uri, line.range, replacement);
+  edit.replace(document.uri, new vscode.Range(document.positionAt(change.from), document.positionAt(change.to)), change.insert);
   await vscode.workspace.applyEdit(edit);
 }
 
 async function moveHeadingSection(
   document: vscode.TextDocument | undefined,
-  headings: readonly Heading[],
-  heading: Heading | undefined,
+  snapshot: readonly Heading[],
+  target: Heading | undefined,
   direction: -1 | 1,
 ): Promise<void> {
-  if (!document || !heading) return;
-  const index = headings.findIndex((candidate) => candidate.from === heading.from);
-  if (index < 0) return;
-  const endIndex = headings.findIndex((candidate, candidateIndex) => candidateIndex > index && candidate.level <= heading.level);
-  const sectionTo = endIndex < 0 ? document.getText().length : headings[endIndex]!.from;
-  if (direction < 0) {
-    let sibling = index - 1;
-    while (sibling >= 0 && headings[sibling]!.level > heading.level) sibling--;
-    if (sibling < 0 || headings[sibling]!.level !== heading.level) return;
-    const previous = headings[sibling]!;
-    const previousFrom = previous.from;
-    const previousText = document.getText().slice(previousFrom, heading.from);
-    const currentText = document.getText().slice(heading.from, sectionTo);
-    const edit = new vscode.WorkspaceEdit();
-    edit.replace(document.uri, new vscode.Range(document.positionAt(previousFrom), document.positionAt(sectionTo)), currentText + previousText);
-    await vscode.workspace.applyEdit(edit);
+  if (!document || !target) return;
+  const text = document.getText();
+  // Outline offsets arrive asynchronously from the webview and count line
+  // breaks as one character. Always recompute the sections from the document.
+  const headings = analyzeDocument(text).headings;
+  const heading = locateHeading(headings, snapshot, target);
+  if (!heading) {
+    void vscode.window.showWarningMessage(vscode.l10n.t('markda: The heading changed. Try again from the updated outline.'));
     return;
   }
-  const nextIndex = endIndex;
-  if (nextIndex < 0 || !headings[nextIndex] || headings[nextIndex]!.level !== heading.level) return;
-  const followingEndIndex = headings.findIndex((candidate, candidateIndex) => candidateIndex > nextIndex && candidate.level <= heading.level);
-  const followingTo = followingEndIndex < 0 ? document.getText().length : headings[followingEndIndex]!.from;
-  const currentText = document.getText().slice(heading.from, sectionTo);
-  const nextText = document.getText().slice(sectionTo, followingTo);
+  const change = moveHeadingSectionEdit(text, headings, headings.indexOf(heading), direction);
+  if (!change) return;
   const edit = new vscode.WorkspaceEdit();
-  edit.replace(document.uri, new vscode.Range(document.positionAt(heading.from), document.positionAt(followingTo)), nextText + currentText);
+  edit.replace(document.uri, new vscode.Range(document.positionAt(change.from), document.positionAt(change.to)), change.insert);
   await vscode.workspace.applyEdit(edit);
 }
 
@@ -443,11 +467,13 @@ async function applyWritingPreset(uri?: vscode.Uri): Promise<void> {
   ], { placeHolder: vscode.l10n.t('Choose a writing preset') });
   if (!preset) return;
   const configuration = vscode.workspace.getConfiguration('markda', uri);
+  // A window without a folder has no workspace settings to write to.
+  const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
   await Promise.all([
-    configuration.update('editor.contentWidth', preset.width, vscode.ConfigurationTarget.Workspace),
-    configuration.update('editor.typewriterKeepCentered', preset.typewriter, vscode.ConfigurationTarget.Workspace),
-    configuration.update('markdown.math', true, vscode.ConfigurationTarget.Workspace),
-    configuration.update('markdown.diagrams', true, vscode.ConfigurationTarget.Workspace),
+    configuration.update('editor.contentWidth', preset.width, target),
+    configuration.update('editor.typewriterKeepCentered', preset.typewriter, target),
+    configuration.update('markdown.math', true, target),
+    configuration.update('markdown.diagrams', true, target),
   ]);
 }
 

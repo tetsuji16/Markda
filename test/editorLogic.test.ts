@@ -95,6 +95,20 @@ describe('liveEnterEdit', () => {
     expect(liveEnterEdit('one\r\ntwo', 8, true)?.insert).toBe('  \r\n');
   });
 
+  it('follows CommonMark fence rules', () => {
+    const longFence = '````md\n```\ninside long fence\n````\nafter';
+    expect(liveEnterEdit(longFence, longFence.indexOf('inside') + 6, false)).toBeUndefined();
+    expect(liveEnterEdit(longFence, longFence.length, false)?.insert).toBe('\n\n');
+    const mixed = '~~~\n```\nstill code\n~~~\nprose';
+    expect(liveEnterEdit(mixed, mixed.indexOf('still') + 5, false)).toBeUndefined();
+    expect(liveEnterEdit(mixed, mixed.length, false)?.insert).toBe('\n\n');
+    const indented = 'intro\n\n    ```\nprose after indented code';
+    expect(liveEnterEdit(indented, indented.length, false)?.insert).toBe('\n\n');
+    const withText = '``` not closing ```\nprose';
+    expect(liveEnterEdit(withText, withText.length, false)?.insert).toBe('\n\n');
+    expect(liveEnterEdit('    indented code', 17, false)).toBeUndefined();
+  });
+
   it('keeps native newline behavior inside code fences', () => {
     const code = '```ts\nconst value = 1;\n```';
     expect(liveEnterEdit(code, code.indexOf(';'), false)).toBeUndefined();
@@ -156,8 +170,36 @@ describe('smart paste conversion', () => {
         new FakeElement('UL', [new FakeElement('LI', [new FakeText('One')]), new FakeElement('LI', [new FakeText('Two')])]),
       ]);
       expect(domFragmentToMarkdown(root as unknown as ParentNode)).toBe('## Title\n\nUse **bold** and [link](https://example.com/a%20b)\n\n- One\n- Two');
+      const code = new FakeElement('BODY', [
+        new FakeElement('P', [
+          new FakeElement('CODE', [new FakeText('a`b')]), new FakeText(' '),
+          new FakeElement('CODE', [new FakeText('`x`')]), new FakeText(' '),
+          new FakeElement('A', [new FakeText('wiki')], { href: 'https://example.com/Foo_(bar)' }),
+        ]),
+        new FakeElement('PRE', [new FakeElement('CODE', [new FakeText('```js\nx()\n```\n')])]),
+      ]);
+      expect(domFragmentToMarkdown(code as unknown as ParentNode)).toBe(
+        '``a`b`` `` `x` `` [wiki](https://example.com/Foo_\\(bar\\))\n\n````\n```js\nx()\n```\n````');
     } finally {
       Object.assign(globalThis, { Node: originalNode, HTMLElement: originalElement });
     }
+  });
+});
+
+describe('mixed line endings', () => {
+  it('maps editor offsets onto each line break of the host text', async () => {
+    const { createRawOffsetMapper } = await import('../src/webview/editorLogic.js');
+    const raw = 'a\r\nb\nc\rd\r\ne';
+    const toRaw = createRawOffsetMapper(raw);
+    // editor text: a\nb\nc\nd\ne
+    expect([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(toRaw)).toEqual([0, 1, 3, 4, 5, 6, 7, 8, 10, 11]);
+  });
+
+  it('keeps untouched line endings when serializing a full snapshot', async () => {
+    const { serializeAgainst } = await import('../src/webview/editorLogic.js');
+    const raw = 'one\r\ntwo\nthree\r\nfour';
+    expect(serializeAgainst(raw, 'one\ntwo\nthree\nfour', '\r\n')).toBe(raw);
+    expect(serializeAgainst(raw, 'one\ntwo!\nthree\nfour', '\r\n')).toBe('one\r\ntwo!\nthree\r\nfour');
+    expect(serializeAgainst(raw, 'one\ntwo\nnew\nthree\nfour', '\r\n')).toBe('one\r\ntwo\nnew\r\nthree\r\nfour');
   });
 });

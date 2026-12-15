@@ -71,6 +71,68 @@ export function serializedDocumentOffset(
 }
 
 /**
+ * Maps offsets in the editor's text (always `\n` line breaks) to offsets in the
+ * host document's own text, which may mix `\r\n`, `\r` and `\n`. Each line
+ * break keeps its own length, so edits land in the right place even when a
+ * file's line endings are not uniform.
+ */
+export function createRawOffsetMapper(rawText: string): (logicalOffset: number) => number {
+  const breakStarts: number[] = [];
+  const extraBefore: number[] = [];
+  let extra = 0;
+  let logical = 0;
+  for (let index = 0; index < rawText.length; index++) {
+    const character = rawText[index];
+    if (character === '\r' || character === '\n') {
+      breakStarts.push(logical);
+      if (character === '\r' && rawText[index + 1] === '\n') {
+        index++;
+        extra++;
+      }
+      extraBefore.push(extra);
+    }
+    logical++;
+  }
+  const length = logical;
+  return (logicalOffset) => {
+    const safe = Math.max(0, Math.min(logicalOffset, length));
+    // Count the line breaks that end before this offset.
+    let low = 0;
+    let high = breakStarts.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (breakStarts[middle]! < safe) low = middle + 1;
+      else high = middle;
+    }
+    return safe + (low ? extraBefore[low - 1]! : 0);
+  };
+}
+
+/**
+ * Serializes the editor's text against the host's current text: only the part
+ * that differs is rewritten (with `separator` for new line breaks), so line
+ * endings elsewhere in a mixed file are kept as they are.
+ */
+export function serializeAgainst(rawText: string, editorText: string, separator: DocumentLineSeparator): string {
+  const normalized = normalizeDocumentText(rawText);
+  if (normalized === editorText) return rawText;
+  let from = 0;
+  const limit = Math.min(normalized.length, editorText.length);
+  while (from < limit && normalized.charCodeAt(from) === editorText.charCodeAt(from)) from++;
+  let end = normalized.length;
+  let editorEnd = editorText.length;
+  while (end > from && editorEnd > from && normalized.charCodeAt(end - 1) === editorText.charCodeAt(editorEnd - 1)) {
+    end--;
+    editorEnd--;
+  }
+  const toRaw = createRawOffsetMapper(rawText);
+  // A \r\n pair is one logical break; never split it at a boundary.
+  const rawFrom = toRaw(from);
+  const rawTo = toRaw(end);
+  return rawText.slice(0, rawFrom) + serializeDocumentText(editorText.slice(from, editorEnd), separator) + rawText.slice(rawTo);
+}
+
+/**
  * Recognizes document-history shortcuts used while focus is inside one of the
  * live preview's contenteditable widgets. IME composition owns its keystrokes,
  * and Alt-modified shortcuts are deliberately left to the platform.
@@ -106,6 +168,8 @@ export function liveEnterEdit(text: string, position: number, shiftKey: boolean,
   // Lists, quotes, fences, HTML blocks, headings and thematic rules have their
   // own Markdown continuation/termination behavior in CodeMirror.
   if (/^\s*(?:[-+*]\s|\d+[.)]\s|>\s?|```|~~~|#{1,6}\s|<|(?:[-*_]\s*){3,})/u.test(line)) return undefined;
+  // Indented lines are code blocks or list continuations; keep native Enter.
+  if (/^(?: {4}|\t)/u.test(line)) return undefined;
   if (!line.trim()) return undefined;
 
   const after = text.slice(safePosition, lineEnd);
@@ -118,13 +182,26 @@ export function liveEnterEdit(text: string, position: number, shiftKey: boolean,
   return { from: safePosition, to: safePosition, insert, cursor: safePosition + insert.length };
 }
 
+/**
+ * Follows CommonMark fence rules: a fence opens with at most three spaces of
+ * indentation and three or more backticks or tildes (a backtick fence's info
+ * string has no backticks), and closes only with the same character, at least
+ * as long, and nothing else on the line.
+ */
 function isInsideFence(text: string, position: number): boolean {
-  let fence = '';
-  for (const line of text.slice(0, position).split(/\r\n|\r|\n/u)) {
-    const marker = line.match(/^\s*(```|~~~)/u)?.[1] ?? '';
-    if (!marker) continue;
-    if (!fence) fence = marker;
-    else if (marker === fence) fence = '';
+  let fence: { character: string; length: number } | undefined;
+  const lines = text.slice(0, position).split(/\r\n|\r|\n/u);
+  // The cursor's own line is still being typed; only completed lines count.
+  lines.pop();
+  for (const line of lines) {
+    if (!fence) {
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+      if (!open || (open[1]!.startsWith('`') && open[2]!.includes('`'))) continue;
+      fence = { character: open[1]![0]!, length: open[1]!.length };
+    } else {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line);
+      if (close && close[1]![0] === fence.character && close[1]!.length >= fence.length) fence = undefined;
+    }
   }
   return Boolean(fence);
 }
@@ -196,15 +273,19 @@ function nodeToMarkdown(node: Node): string {
     case 'em': case 'i': return `*${content}*`;
     case 'del': case 's': case 'strike': return `~~${content}~~`;
     case 'mark': return `==${content}==`;
-    case 'code': return node.parentElement?.tagName.toLowerCase() === 'pre' ? content : `\`${content}\``;
-    case 'pre': return `\`\`\`\n${node.textContent ?? ''}\n\`\`\`\n\n`;
+    case 'code': return node.parentElement?.tagName.toLowerCase() === 'pre' ? content : inlineCode(content);
+    case 'pre': {
+      const code = (node.textContent ?? '').replace(/\r\n?/gu, '\n').replace(/\n$/u, '');
+      const fence = '`'.repeat(Math.max(3, longestRun(code, '`') + 1));
+      return `${fence}\n${code}\n${fence}\n\n`;
+    }
     case 'a': {
       const href = node.getAttribute('href') ?? '';
-      return href ? `[${content || href}](${href.replaceAll(' ', '%20')})` : content;
+      return href ? `[${content || href}](${linkDestination(href)})` : content;
     }
     case 'img': {
       const source = node.getAttribute('src') ?? '';
-      return source ? `![${node.getAttribute('alt') ?? ''}](${source.replaceAll(' ', '%20')})` : '';
+      return source ? `![${node.getAttribute('alt') ?? ''}](${linkDestination(source)})` : '';
     }
     case 'blockquote': return `${content.trim().split('\n').map((line) => `> ${line}`).join('\n')}\n\n`;
     case 'ul': return listToMarkdown(node, false);
@@ -213,6 +294,28 @@ function nodeToMarkdown(node: Node): string {
     case 'li': return content;
     default: return content;
   }
+}
+
+function longestRun(text: string, character: string): number {
+  let longest = 0;
+  let current = 0;
+  for (const value of text) {
+    current = value === character ? current + 1 : 0;
+    longest = Math.max(longest, current);
+  }
+  return longest;
+}
+
+/** Wraps code in enough backticks that backticks inside it stay literal. */
+function inlineCode(code: string): string {
+  const fence = '`'.repeat(longestRun(code, '`') + 1);
+  const padding = code.startsWith('`') || code.endsWith('`') ? ' ' : '';
+  return `${fence}${padding}${code}${padding}${fence}`;
+}
+
+/** Escapes characters that would end or break a Markdown link destination. */
+function linkDestination(href: string): string {
+  return href.trim().replace(/[\\()<>]/gu, (character) => `\\${character}`).replace(/\s/gu, (character) => encodeURIComponent(character));
 }
 
 function listToMarkdown(list: HTMLElement, ordered: boolean): string {

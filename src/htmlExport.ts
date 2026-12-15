@@ -72,8 +72,9 @@ export function mermaidExportScript(bundle: string, nonce: string, allowRemoteIm
   if (!/^[\w-]+$/u.test(nonce)) throw new Error('Invalid script nonce.');
   const safeBundle = bundle.replace(/<\/script/giu, '<\\/script');
   const prepareImages = blockedRemoteImagePreparation(allowRemoteImages);
+  const awaitImages = imageDecodingScript();
   return `<script nonce="${nonce}">${safeBundle}\n;(()=>{${prepareImages}const root=document.documentElement;const diagrams=[...document.querySelectorAll('pre > code.language-mermaid')];`
-    + `root.dataset.markdaExportState='${nonce}:pending';let failed=false;const finish=async()=>{try{await Promise.all([...document.images].map(i=>i.decode()));await document.fonts.ready;root.dataset.markdaExportState='${nonce}:'+(failed?'error':'ready');`
+    + `root.dataset.markdaExportState='${nonce}:pending';let failed=false;const finish=async()=>{try{${awaitImages}await document.fonts.ready;root.dataset.markdaExportState='${nonce}:'+(failed?'error':'ready');`
     + `dispatchEvent(new Event('markda-export-ready'))}catch(e){root.dataset.markdaExportState='${nonce}:error';root.dataset.markdaExportError=String(e);dispatchEvent(new Event('markda-export-ready'))}};`
     + `const render=async()=>{try{const exported=window.markdaMermaid,m=exported.default||exported; m.initialize({startOnLoad:false,securityLevel:'strict',htmlLabels:false,theme:'default'});`
     + `for(let i=0;i<diagrams.length;i++){const code=diagrams[i],host=code.parentElement;try{const result=await m.render('markda-export-'+i,code.textContent||'');host.innerHTML=result.svg;host.dataset.markdaDiagram='true'}`
@@ -84,8 +85,19 @@ export function mermaidExportScript(bundle: string, nonce: string, allowRemoteIm
 export function exportReadinessScript(nonce: string, allowRemoteImages = false): string {
   if (!/^[\w-]+$/u.test(nonce)) throw new Error('Invalid script nonce.');
   const prepareImages = blockedRemoteImagePreparation(allowRemoteImages);
+  const awaitImages = imageDecodingScript();
   return `<script nonce="${nonce}">(()=>{${prepareImages}const r=document.documentElement;r.dataset.markdaExportState='${nonce}:pending';`
-    + `Promise.all([...document.images].map(i=>i.decode())).then(()=>document.fonts.ready).then(()=>{r.dataset.markdaExportState='${nonce}:ready';dispatchEvent(new Event('markda-export-ready'))},()=>{r.dataset.markdaExportState='${nonce}:error';dispatchEvent(new Event('markda-export-ready'))})})()</script>`;
+    + `(async()=>{${awaitImages}})().then(()=>document.fonts.ready).then(()=>{r.dataset.markdaExportState='${nonce}:ready';dispatchEvent(new Event('markda-export-ready'))},()=>{r.dataset.markdaExportState='${nonce}:error';dispatchEvent(new Event('markda-export-ready'))})})()</script>`;
+}
+
+/**
+ * Waits for every image to load. An image that cannot be decoded, such as a
+ * missing local file, is marked and counted instead of failing the export, so
+ * one broken reference no longer blocks the whole PDF or PNG.
+ */
+function imageDecodingScript(): string {
+  return "let broken=0;await Promise.all([...document.images].map(i=>i.decode().catch(()=>{broken++;i.setAttribute('data-markda-broken-image','true')})));"
+    + "if(broken)document.documentElement.dataset.markdaBrokenImages=String(broken);";
 }
 
 function blockedRemoteImagePreparation(allowRemoteImages: boolean): string {

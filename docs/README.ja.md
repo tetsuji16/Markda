@@ -16,7 +16,7 @@ Markda 0.1 はプレビュー版です。
 2. Markdown ファイルを開きます。VS Code 標準エディターで開いた場合は、エディタータイトルの **markdaで開く** ボタンを選びます。ボタンが見つからない場合は、コマンドパレットで **Markda: markdaで開く**（`Markda: Open with Markda`）を実行するか、エディタータブのメニューから **Reopen Editor With… → Markda** を選びます。
 3. 表示された文書をそのまま編集します。Markdown ソースを直接編集するときは `</>` ボタンまたは **Markda: ソースコードモードを切り替え**（`Markda: Toggle Source Code Mode`）を使います。
 
-`.md`、`.markdown`、`.mdown`、`.mkd`、`.mkdn`、`.mdwn`、`.txt` ファイルに対応しています。VS Code 標準エディターに戻るには、Markda エディターのタイトルにある **別のエディターで開き直す**（`Reopen with Another Editor`）を使います。
+`.md`、`.markdown`、`.mdown`、`.mkd`、`.mkdn`、`.mdwn` ファイルは既定で Markda で開きます。`.txt` ファイルは VS Code のテキストエディターで開き、Markda で編集したいときはエディターのタイトルやエクスプローラーの右クリックメニューにある **markdaで開く** を使うか、下の手順で `.txt` を Markda に関連付けます。VS Code 標準エディターに戻るには、Markda エディターのタイトルにある **別のエディターで開き直す**（`Reopen with Another Editor`）を使います。
 
 ![Markda — 表示された文書を編集しながら、読みやすく持ち運びやすい Markdown ソースを保ちます](../media/marketing/marketplace-hero.png)
 
@@ -87,7 +87,7 @@ Markda のショートカットは VS Code の既存キー設定を上書きし�
 ## 要件と対応範囲
 
 - VS Code Desktop 1.100 以降
-- ローカルまたはリモートのデスクトップ拡張ホストに対応。`vscode.dev` 向けの Web 拡張ではありません。
+- VS Code Desktop のローカルワークスペースのみに対応。Remote SSH、WSL、Dev Containers、Codespaces のウィンドウでは無効になります。`vscode.dev` 向けの Web 拡張ではありません。
 - HTML と PDF の書き出しに対応します。それ以外の形式は外部の書き出し先を設定できますが、変換ツールは同梱していません。
 - 拡張機能の UI は、英語、アラビア語、ドイツ語、スペイン語、フランス語、日本語、韓国語、ブラジルポルトガル語、ロシア語、簡体字中国語、繁体字中国語に対応しています。表示言語は VS Code の設定に従います。
 

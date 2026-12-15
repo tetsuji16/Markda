@@ -2,7 +2,7 @@
   "name": "markda",
   "displayName": "Markda",
   "description": "%extension.description%",
-  "version": "0.1.44",
+  "version": "0.1.45",
   "publisher": "tetsuji16",
   "license": "MIT",
   "l10n": "./l10n",
@@ -100,9 +100,6 @@
           },
           {
             "filenamePattern": "*.mdwn"
-          },
-          {
-            "filenamePattern": "*.txt"
           }
         ],
         "priority": "default"

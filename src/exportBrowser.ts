@@ -74,6 +74,13 @@ export function verifyRenderedHtml(dom: string, nonce: string): void {
   if (state !== `${nonce}:ready`) throw new Error('Mermaid diagrams or page assets did not finish rendering. Check diagram syntax and local image paths, then retry the export.');
 }
 
+/** Counts the images that the export page could not load; they are left out instead of failing the export. */
+export function brokenImageCount(dom: string): number {
+  const root = /<html\b[^>]*>/iu.exec(dom)?.[0] ?? '';
+  const count = Number(/\sdata-markda-broken-images="(\d+)"/u.exec(root)?.[1] ?? 0);
+  return Number.isSafeInteger(count) ? count : 0;
+}
+
 export function staticRenderedDocument(dom: string, nonce: string): string {
   verifyRenderedHtml(dom, nonce);
   const scriptTag = new RegExp(`<script\\s+nonce="${nonce}"[^>]*>[\\s\\S]*?<\\/script\\s*>`, 'giu');

@@ -1,7 +1,6 @@
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import * as vscode from 'vscode';
@@ -11,8 +10,9 @@ import {
   mermaidExportScript, parseProbedHeight, pdfPageCss,
 } from './htmlExport.js';
 import { substituteVariables } from './externalExport.js';
+import { ProcessCancelledError, ProcessTimeoutError, runProcess } from './processRunner.js';
 import {
-  browserArgs, browserWorkingDirectory, exportFailureMessage, findBrowserExecutable, isValidPdf, isValidPng, staticRenderedDocument,
+  brokenImageCount, browserArgs, browserWorkingDirectory, exportFailureMessage, findBrowserExecutable, isValidPdf, isValidPng, staticRenderedDocument,
   verifyRenderedHtml,
 } from './exportBrowser.js';
 
@@ -91,19 +91,19 @@ export class ExportService {
       const userDataDirectory = path.join(temporaryFolder, 'browser-profile');
       const pageUrl = pathToFileURL(temporaryHtml).href;
       const cwd = await browserWorkingDirectory(localDocument ? path.dirname(document.uri.fsPath) : undefined);
-      const renderedPage = await runProcess(browser, browserArgs('probe', userDataDirectory, pageUrl, undefined, 1280), cwd, renderTimeoutMs);
+      const renderedPage = await runBrowser(browser, browserArgs('probe', userDataDirectory, pageUrl, undefined, 1280), cwd, renderTimeoutMs);
       const captureHtml = path.join(temporaryFolder, 'capture.html');
       await vscode.workspace.fs.writeFile(vscode.Uri.file(captureHtml), Buffer.from(staticRenderedDocument(renderedPage, nonce), 'utf8'));
       const temporaryPdf = path.join(temporaryFolder, 'export.pdf');
-      await runProcess(browser, browserArgs('pdf', userDataDirectory, pathToFileURL(captureHtml).href, temporaryPdf), cwd, browserTimeoutMs);
+      await runBrowser(browser, browserArgs('pdf', userDataDirectory, pathToFileURL(captureHtml).href, temporaryPdf), cwd, browserTimeoutMs);
       const pdf = await readFile(temporaryPdf).catch(() => undefined);
       if (!isValidPdf(pdf)) throw new Error('The browser did not create a valid PDF.');
       await vscode.workspace.fs.writeFile(target, pdf);
-      void vscode.window.showInformationMessage(vscode.l10n.t('markda: Exported {0}', path.basename(target.fsPath)));
+      showExportedMessage(target, brokenImageCount(renderedPage));
     } catch (error) {
       void vscode.window.showErrorMessage(exportFailureMessage(error));
     } finally {
-      await rm(temporaryFolder, { recursive: true, force: true });
+      await removeTemporaryFolder(temporaryFolder);
     }
   }
 
@@ -146,7 +146,7 @@ export class ExportService {
       // Measure at the final width with scrollbars hidden so text wraps exactly
       // as in the screenshot. Readiness is verified separately from this estimate.
       try {
-        const probe = await runProcess(browser, browserArgs('probe', userDataDirectory, pageUrl, undefined, width), cwd, probeTimeoutMs);
+        const probe = await runBrowser(browser, browserArgs('probe', userDataDirectory, pageUrl, undefined, width), cwd, probeTimeoutMs);
         const renderedHtml = staticRenderedDocument(probe, nonce);
         const measuredHeight = parseProbedHeight(probe, nonce);
         const captureHtml = path.join(temporaryFolder, 'capture.html');
@@ -154,14 +154,14 @@ export class ExportService {
         const height = Math.max(minimumImageHeight, Math.min(maximumImageHeight, measuredHeight
           ?? Math.ceil((markdown.split(/\r\n|\r|\n/u).length * fontSize * 1.7) + 180)));
         const temporaryImage = path.join(temporaryFolder, 'export.png');
-        await runProcess(browser, browserArgs('screenshot', userDataDirectory, pathToFileURL(captureHtml).href, temporaryImage, width, height), cwd, browserTimeoutMs);
+        await runBrowser(browser, browserArgs('screenshot', userDataDirectory, pathToFileURL(captureHtml).href, temporaryImage, width, height), cwd, browserTimeoutMs);
         const image = await readFile(temporaryImage).catch(() => undefined);
         if (!isValidPng(image)) throw new Error('The browser did not create a valid PNG image.');
         await vscode.workspace.fs.writeFile(target, image);
         if (measuredHeight !== undefined && measuredHeight > maximumImageHeight) {
           void vscode.window.showWarningMessage(vscode.l10n.t('markda: The document is taller than {0}px, so the exported image only shows the beginning. Use PDF export for the full document.', maximumImageHeight));
         } else {
-          void vscode.window.showInformationMessage(vscode.l10n.t('markda: Exported {0}', path.basename(target.fsPath)));
+          showExportedMessage(target, brokenImageCount(probe));
         }
         return;
       } catch (error) {
@@ -171,7 +171,7 @@ export class ExportService {
     } catch (error) {
       void vscode.window.showErrorMessage(exportFailureMessage(error));
     } finally {
-      await rm(temporaryFolder, { recursive: true, force: true });
+      await removeTemporaryFolder(temporaryFolder);
     }
   }
 
@@ -191,11 +191,16 @@ export class ExportService {
       if (selected === open) await vscode.commands.executeCommand('workbench.action.openSettings', 'markda.export.targets');
       return;
     }
-    const target = targets.length === 1
-      ? targets[0]
-      : await vscode.window.showQuickPick(targets.map((item) => ({ label: item.name, target: item })), {
-        placeHolder: vscode.l10n.t('Choose an external export target'),
-      }).then((item) => item?.target);
+    // Always show the picker with the command line: a workspace's settings can
+    // define these targets, and the name alone could hide what actually runs.
+    const target = await vscode.window.showQuickPick(targets.map((item) => ({
+      label: item.name,
+      detail: externalCommandLine(item),
+      target: item,
+    })), {
+      placeHolder: vscode.l10n.t('Choose an external export target'),
+      matchOnDetail: true,
+    }).then((item) => item?.target);
     if (!target) return;
     const extension = normalizeExtension(target.extension);
     const destination = extension ? await vscode.window.showSaveDialog({
@@ -212,10 +217,35 @@ export class ExportService {
       workspaceFolder: vscode.workspace.getWorkspaceFolder(document.uri)?.uri.fsPath ?? path.dirname(document.uri.fsPath),
     };
     const args = (target.args ?? []).map((argument) => substituteVariables(argument, variables));
-    await vscode.window.withProgress({
-      location: vscode.ProgressLocation.Notification,
-      title: vscode.l10n.t('markda: Exporting with {0}', target.name),
-    }, async () => runProcess(substituteVariables(target.command, variables), args, variables['documentDir']!, undefined, 'External export command'));
+    try {
+      await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification,
+        title: vscode.l10n.t('markda: Exporting with {0}', target.name),
+        cancellable: true,
+      }, async (_progress, token) => {
+        const cancellation = new AbortController();
+        const subscription = token.onCancellationRequested(() => cancellation.abort());
+        try {
+          await runProcess(substituteVariables(target.command, variables), args, {
+            cwd: variables['documentDir']!,
+            timeoutMs: externalTimeoutMs,
+            signal: cancellation.signal,
+            label: 'External export command',
+          });
+        } finally {
+          subscription.dispose();
+        }
+      });
+    } catch (error) {
+      if (error instanceof ProcessCancelledError) {
+        void vscode.window.showInformationMessage(vscode.l10n.t('markda: External export was cancelled: {0}', target.name));
+      } else if (error instanceof ProcessTimeoutError) {
+        void vscode.window.showErrorMessage(vscode.l10n.t('markda: External export was stopped because {0} did not finish within {1} minutes.', target.name, externalTimeoutMs / 60_000));
+      } else {
+        void vscode.window.showErrorMessage(vscode.l10n.t('markda: External export failed: {0}. Check the command in markda.export.targets, then retry.', target.name));
+      }
+      return;
+    }
     void vscode.window.showInformationMessage(vscode.l10n.t('markda: External export completed: {0}', target.name));
   }
 
@@ -301,6 +331,9 @@ const maximumImageHeight = 16_000;
 const probeTimeoutMs = 20_000;
 const browserTimeoutMs = 120_000;
 const renderTimeoutMs = 35_000;
+// External commands such as Pandoc can legitimately take a while, but one that
+// hangs must not leave a progress notification open forever.
+const externalTimeoutMs = 10 * 60_000;
 
 function isExternalTarget(value: unknown): value is ExternalExportTarget {
   if (!value || typeof value !== 'object') return false;
@@ -318,23 +351,36 @@ function normalizeExtension(value = ''): string {
 }
 
 /** Resolves with the start of stdout; callers only need the head of a dumped DOM. */
-function runProcess(command: string, args: readonly string[], cwd: string, timeoutMs?: number, processLabel = 'Export browser'): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, [...args], { cwd, windowsHide: true, shell: false });
-    const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
-      child.kill();
-      reject(new Error(`Export command did not finish within ${timeoutMs / 1000} seconds.`));
-    }, timeoutMs);
-    let stdout = '';
-    child.stdout.on('data', (chunk: Buffer) => { if (stdout.length < 8_000_000) stdout += chunk.toString('utf8'); });
-    child.stderr.on('data', () => undefined);
-    child.once('error', () => { clearTimeout(timer); reject(new Error(`${processLabel} could not start.`)); });
-    child.once('close', (code) => {
-      clearTimeout(timer);
-      if (code === 0) resolve(stdout);
-      else reject(new Error(`${processLabel} exited with code ${code ?? 'unknown'}.`));
-    });
-  });
+function runBrowser(command: string, args: readonly string[], cwd: string, timeoutMs: number): Promise<string> {
+  return runProcess(command, args, { cwd, timeoutMs, label: 'Export browser' });
+}
+
+function externalCommandLine(target: ExternalExportTarget): string {
+  return [target.command, ...(target.args ?? [])]
+    .map((part) => /[\s"]/u.test(part) ? JSON.stringify(part) : part)
+    .join(' ');
+}
+
+function showExportedMessage(target: vscode.Uri, brokenImages: number): void {
+  const name = path.basename(target.fsPath);
+  if (brokenImages > 0) {
+    void vscode.window.showWarningMessage(vscode.l10n.t('markda: Exported {0}, but {1} image(s) could not be loaded and were left out.', name, brokenImages));
+  } else {
+    void vscode.window.showInformationMessage(vscode.l10n.t('markda: Exported {0}', name));
+  }
+}
+
+/**
+ * Deletes the export's temporary files. A browser helper that is still
+ * closing can briefly lock them on Windows, so the removal retries and never
+ * replaces the export's own error with a cleanup error.
+ */
+async function removeTemporaryFolder(folder: string): Promise<void> {
+  try {
+    await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    // Leftover files in the system temporary folder are harmless.
+  }
 }
 
 async function inlineStylesheetAssets(stylesheet: vscode.Uri): Promise<string> {

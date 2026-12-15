@@ -18,16 +18,17 @@ import mark from 'markdown-it-mark';
 import sub from 'markdown-it-sub';
 import sup from 'markdown-it-sup';
 import taskLists from 'markdown-it-task-lists';
+import { tagTaskMarkers } from '../taskMarkers.js';
 import { light as lightEmojiPlugin } from 'markdown-it-emoji';
 import lightEmojiNames from 'markdown-it-emoji/lib/data/light.mjs';
 import type {
   DocumentStatistics, EditorCommand, EditorDiagnostic, EditorSettings, EditorToHostMessage, Heading, HostToEditorMessage, TextChange,
 } from '../protocol.js';
 import {
-  collectMathReferences, headingAnchors, installDocumentFeatures, prepareMathExpression,
+  collectMathReferences, headingAnchors, inlineMathEnd, inlineMathRanges, installDocumentFeatures, normalizeMathBlocks, prepareMathExpression,
 } from '../markdownFeatures.js';
 import { analyzeDocument, getStatistics } from '../statistics.js';
-import { findMinimalChange } from '../textChange.js';
+import { findMinimalChange, mergeBlockEdit, rebaseLocalChange } from '../textChange.js';
 import { enMessages, formatMessage } from '../locales/core.js';
 import type { MessageKey } from '../locales/core.js';
 import {
@@ -36,7 +37,7 @@ import {
 } from '../table.js';
 import {
   CompositionCommitGate, containsEmojiShortcode, documentLineSeparator, editablePlainText, historyShortcut, htmlFragmentToMarkdown, liveEnterEdit,
-  markdownPairDeletion, markdownPairEdit, normalizeDocumentText, serializedDocumentOffset, serializeDocumentText,
+  markdownPairDeletion, markdownPairEdit, normalizeDocumentText, serializedDocumentOffset, serializeDocumentText, serializeAgainst, createRawOffsetMapper,
   type DocumentLineSeparator, type TextEdit,
 } from './editorLogic.js';
 
@@ -683,13 +684,41 @@ function onHostMessage(message: HostToEditorMessage): void {
         flushEdit();
         if (!pendingChanges && !inFlightTransaction) setSyncState('saved');
       } else if ('text' in message) {
-        if (inFlightTransaction || pendingChanges) setSyncState('conflict');
+        const hadLocalEdits = Boolean(inFlightTransaction || pendingChanges);
+        const localText = view.state.doc.toString();
+        const remoteText = normalizeDocumentText(message.text);
+        // Local input that was not yet acknowledged is rebased onto the
+        // authoritative text when the two edits do not overlap, instead of
+        // being discarded together with the stale local state.
+        const rebased = hadLocalEdits && localText !== remoteText
+          ? rebaseLocalChange(normalizeDocumentText(syncedText), localText, remoteText)
+          : undefined;
         syncedText = message.text;
         inFlightTransaction = undefined;
         inFlightChanges = undefined;
         pendingChanges = undefined;
         pendingBaseText = undefined;
         pendingLineSeparator = undefined;
+        if (rebased) {
+          lineSeparator = documentLineSeparator(message.text);
+          if (rebased.remote.from !== rebased.remote.to || rebased.remote.insert) {
+            view.dispatch({
+              changes: rebased.remote,
+              annotations: [externalUpdate.of(true), Transaction.addToHistory.of(false)],
+            });
+          }
+          if (rebased.local.from !== rebased.local.to || rebased.local.insert) {
+            pendingChanges = ChangeSet.of([rebased.local], remoteText.length);
+            pendingBaseText = remoteText;
+            pendingLineSeparator = lineSeparator;
+            setSyncState('pending');
+            scheduleEdit();
+          } else {
+            setSyncState('saved');
+          }
+          return;
+        }
+        if (hadLocalEdits && localText !== remoteText) setSyncState('conflict');
         replaceDocument(message.text);
         window.setTimeout(() => setSyncState('saved'), 1200);
       }
@@ -793,7 +822,10 @@ function flushEdit(): void {
   if (inFlightTransaction || !pendingChanges || pendingBaseText === undefined || pendingLineSeparator === undefined) return;
   window.clearTimeout(sendTimer);
   sendTimer = undefined;
-  const changes = changeSetToTextChanges(pendingChanges, pendingBaseText, pendingLineSeparator);
+  // The pending edits start from the text the host has acknowledged. Mapping
+  // through that raw text keeps offsets right in files with mixed line endings.
+  const rawBase = normalizeDocumentText(syncedText) === pendingBaseText ? syncedText : undefined;
+  const changes = changeSetToTextChanges(pendingChanges, pendingBaseText, pendingLineSeparator, rawBase);
   pendingChanges = undefined;
   pendingBaseText = undefined;
   pendingLineSeparator = undefined;
@@ -808,13 +840,16 @@ function flushEdit(): void {
 }
 
 function changeSetToTextChanges(
-  changes: ChangeSet, baseText: string, separator: DocumentLineSeparator,
+  changes: ChangeSet, baseText: string, separator: DocumentLineSeparator, rawBase?: string,
 ): TextChange[] {
   const result: TextChange[] = [];
+  const toRaw = rawBase === undefined
+    ? (offset: number) => serializedDocumentOffset(baseText, offset, separator)
+    : createRawOffsetMapper(rawBase);
   changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
     result.push({
-      from: serializedDocumentOffset(baseText, fromA, separator),
-      to: serializedDocumentOffset(baseText, toA, separator),
+      from: toRaw(fromA),
+      to: toRaw(toA),
       insert: serializeDocumentText(inserted.toString(), separator),
     });
   });
@@ -844,7 +879,7 @@ function synchronizeBeforeSuspend(): void {
   flushActiveEditable();
   flushEdit();
   const expectedText = applyTextChanges(syncedText, inFlightChanges ?? []);
-  const text = serializeDocumentText(view.state.doc.toString(), lineSeparator);
+  const text = serializeAgainst(expectedText, view.state.doc.toString(), lineSeparator);
   if (text !== expectedText) {
     // The final snapshot subsumes the unsent tail. Clearing it prevents the tail
     // from being submitted a second time if this hidden webview becomes active.
@@ -859,7 +894,7 @@ function synchronizeAndSave(): void {
   flushActiveEditable();
   flushEdit();
   const expectedText = applyTextChanges(syncedText, inFlightChanges ?? []);
-  const text = serializeDocumentText(view.state.doc.toString(), lineSeparator);
+  const text = serializeAgainst(expectedText, view.state.doc.toString(), lineSeparator);
   // This snapshot includes any tail that could not be posted while another
   // transaction was in flight. The host processes messages serially, applies
   // that tail if its expected base still matches, and only then writes to disk.
@@ -2048,7 +2083,12 @@ function renderPreview(): void {
   window.clearTimeout(previewTimer);
   const renderVersion = ++previewRenderVersion;
   const renderer = clientRenderer ??= createClientRenderer();
-  const rendered = renderer.render(prepareMarkdownForPreview(view.state.doc.toString()));
+  const source = view.state.doc.toString();
+  const environment = {};
+  const tokens = renderer.parse(prepareMarkdownForPreview(source), environment);
+  const taskOffsets = tagTaskMarkers(tokens, source, 'data-markda-task');
+  tagHeadingLines(tokens);
+  const rendered = renderer.renderer.render(tokens, renderer.options, environment);
   preview.innerHTML = DOMPurify.sanitize(rendered, {
     USE_PROFILES: { html: true, svg: true },
     ADD_ATTR: ['target', 'data-href', 'aria-label'],
@@ -2057,20 +2097,32 @@ function renderPreview(): void {
   });
   removeUnsafeHtmlNodes(preview, true);
   secureRenderedHtml(preview);
-  wirePreviewTasks();
+  wirePreviewTasks(taskOffsets);
   wirePreviewNavigation();
   void renderMathPlaceholders(renderVersion);
   void renderMermaidBlocks(renderVersion);
 }
 
+/** Marks each rendered heading with its source line so a click lands on that exact heading. */
+function tagHeadingLines(tokens: ReturnType<MarkdownIt['parse']>): void {
+  for (const token of tokens) {
+    if (token.type === 'heading_open' && token.map) token.attrSet('data-markda-line', String(token.map[0]));
+  }
+}
+
 function wirePreviewNavigation(): void {
-  const headings = extractHeadings(view.state.doc.toString());
-  preview.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6').forEach((element, index) => {
-    const heading = headings[index];
-    if (!heading) return;
+  preview.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6').forEach((element) => {
+    const line = Number(element.dataset['markdaLine'] ?? Number.NaN);
+    element.removeAttribute('data-markda-line');
+    if (!Number.isInteger(line) || line < 0 || line >= view.state.doc.lines) return;
     element.tabIndex = 0;
     element.title = t('editSection');
-    const focus = () => { view.dispatch({ selection: EditorSelection.cursor(heading.from), effects: EditorView.scrollIntoView(heading.from, { y: 'center' }) }); view.focus(); };
+    const focus = () => {
+      // Resolve the line when clicked, in case the document changed since rendering.
+      const from = view.state.doc.line(Math.min(line + 1, view.state.doc.lines)).from;
+      view.dispatch({ selection: EditorSelection.cursor(from), effects: EditorView.scrollIntoView(from, { y: 'center' }) });
+      view.focus();
+    };
     element.addEventListener('click', focus);
     element.setAttribute('role', 'button');
     element.setAttribute('aria-label', `${element.textContent ?? ''}. ${t('editHere')}`);
@@ -2078,31 +2130,26 @@ function wirePreviewNavigation(): void {
   });
 }
 
-function wirePreviewTasks(): void {
-  const offsets = taskMarkerOffsets(view.state.doc.toString());
-  preview.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox').forEach((checkbox, index) => {
-    const from = offsets[index];
-    if (from === undefined) return;
+function wirePreviewTasks(offsets: readonly number[]): void {
+  const documentLength = view.state.doc.length;
+  preview.querySelectorAll<HTMLInputElement>('input.task-list-item-checkbox').forEach((checkbox) => {
+    const index = Number(checkbox.dataset['markdaTask'] ?? Number.NaN);
+    checkbox.removeAttribute('data-markda-task');
+    const from = Number.isInteger(index) ? offsets[index] : undefined;
+    if (from === undefined || from >= documentLength) return;
     checkbox.disabled = false;
     checkbox.addEventListener('change', () => {
+      // The document may have changed since this preview was rendered. Only
+      // flip the marker if it still is one; otherwise refresh the preview.
+      const current = view.state.doc.sliceString(from - 1, from + 2);
+      if (!/^\[[ xX]\]$/u.test(current)) {
+        checkbox.checked = !checkbox.checked;
+        renderPreview();
+        return;
+      }
       view.dispatch({ changes: { from, to: from + 1, insert: checkbox.checked ? 'x' : ' ' } });
     });
   });
-}
-
-function taskMarkerOffsets(source: string): number[] {
-  const offsets: number[] = [];
-  let position = 0;
-  let fenced = false;
-  for (const line of source.split('\n')) {
-    if (/^\s*```/u.test(line)) fenced = !fenced;
-    else if (!fenced) {
-      const match = line.match(/^(\s*[-+*]\s+\[)([ xX])\]/u);
-      if (match) offsets.push(position + (match[1]?.length ?? 0));
-    }
-    position += line.length + 1;
-  }
-  return offsets;
 }
 
 function schedulePreviewRender(): void {
@@ -2112,9 +2159,17 @@ function schedulePreviewRender(): void {
   previewTimer = window.setTimeout(renderPreview, settings.previewUpdateDelay);
 }
 
+/**
+ * A protocol-relative address such as `//host/image.png` resolves to https in
+ * the webview, so it is remote just like an explicit http or https URL.
+ */
+function isRemoteImageSource(source: string): boolean {
+  return /^\s*(?:https?:|[\\/]{2})/iu.test(source);
+}
+
 function secureImage(image: HTMLImageElement): void {
   const source = image.getAttribute('src') ?? '';
-  if (/^https?:/iu.test(source)) {
+  if (isRemoteImageSource(source)) {
     if (settings.security.allowRemoteResources === 'always') return;
     const blocked = document.createElement('span');
     blocked.className = 'markda-remote-blocked';
@@ -2199,8 +2254,7 @@ function createClientRenderer(): MarkdownIt {
 
 function installMath(renderer: MarkdownIt): void {
   renderer.inline.ruler.after('escape', 'markda_math_inline', (state, silent) => {
-    if (state.src[state.pos] !== '$' || state.src[state.pos + 1] === '$') return false;
-    const end = state.src.indexOf('$', state.pos + 1);
+    const end = inlineMathEnd(state.src, state.pos, state.posMax);
     if (end < 0) return false;
     if (!silent) {
       const token = state.push('markda_math_inline', 'math', 0);
@@ -2223,7 +2277,7 @@ function installMath(renderer: MarkdownIt): void {
 
 function prepareMarkdownForPreview(source: string): string {
   if (!settings.markdown.math) return source;
-  return source.replace(/^\$\$[ \t]*\r?\n([\s\S]*?)\r?\n\$\$[ \t]*$/gmu, (_match, expression: string) => `\`\`\`math\n${expression}\n\`\`\``);
+  return normalizeMathBlocks(source);
 }
 
 function loadKatex(): Promise<typeof import('katex')['default']> {
@@ -2677,7 +2731,7 @@ class InlineImageWidget extends WidgetType {
     container.setAttribute('role', 'button');
     container.setAttribute('aria-label', t('imageEdit', this.alt || this.source));
     container.title = t('imageEdit', this.alt || t('image'));
-    if (/^https?:/iu.test(this.source) && settings.security.allowRemoteResources !== 'always') {
+    if (isRemoteImageSource(this.source) && settings.security.allowRemoteResources !== 'always') {
       container.classList.add('markda-inline-image-blocked');
       container.textContent = this.alt || t('remoteImage');
     } else {
@@ -2983,7 +3037,7 @@ class ImageWidget extends WidgetType {
     if (configuredWidth) figure.style.width = `${Math.max(10, Math.min(100, Number(configuredWidth)))}%`;
     const image = document.createElement('img');
     image.alt = this.alt;
-    if (/^https?:/iu.test(this.source) && settings.security.allowRemoteResources !== 'always') {
+    if (isRemoteImageSource(this.source) && settings.security.allowRemoteResources !== 'always') {
       const blocked = document.createElement('span');
       blocked.className = 'markda-remote-blocked';
       blocked.textContent = t('remoteImageBlocked', this.alt || this.source);
@@ -3002,7 +3056,7 @@ class ImageWidget extends WidgetType {
     editButton.type = 'button';
     editButton.textContent = t('editHere');
     controls.append(editButton);
-    if (!/^(?:https?:|data:|vscode-webview:)/iu.test(this.source)) {
+    if (!isRemoteImageSource(this.source) && !/^(?:data:|vscode-webview:)/iu.test(this.source)) {
       const actions: readonly ['move' | 'copy' | 'delete', string][] = [
         ['move', t('moveRename')],
         ['copy', t('copyAction')],
@@ -3289,8 +3343,12 @@ class CodeBlockWidget extends WidgetType {
       rendered.tabIndex = 0;
       rendered.setAttribute('role', 'button');
       rendered.setAttribute('aria-label', t('editMath'));
-      const sourceEditor = createBlockSourceEditor(this.editor, this.source,
-        (value) => commitCodeBlock(this.editor, this.from, value, undefined));
+      let base = this.source;
+      const sourceEditor = createBlockSourceEditor(this.editor, this.source, (value) => {
+        const resync = commitCodeBlock(this.editor, this.from, value, undefined, base);
+        if (resync !== undefined) sourceEditor.value = resync;
+        base = resync ?? value;
+      });
       sourceEditor.hidden = true;
       sourceEditor.addEventListener('focus', () => { activeCodeFrom = this.from; });
       sourceEditor.addEventListener('blur', () => {
@@ -3314,8 +3372,12 @@ class CodeBlockWidget extends WidgetType {
       rendered.tabIndex = 0;
       rendered.setAttribute('role', 'button');
       rendered.setAttribute('aria-label', t('editMermaid'));
-      const sourceEditor = createBlockSourceEditor(this.editor, this.source,
-        (value) => commitCodeBlock(this.editor, this.from, value, undefined));
+      let base = this.source;
+      const sourceEditor = createBlockSourceEditor(this.editor, this.source, (value) => {
+        const resync = commitCodeBlock(this.editor, this.from, value, undefined, base);
+        if (resync !== undefined) sourceEditor.value = resync;
+        base = resync ?? value;
+      });
       sourceEditor.hidden = true;
       sourceEditor.addEventListener('focus', () => { activeCodeFrom = this.from; });
       sourceEditor.addEventListener('blur', () => {
@@ -3359,7 +3421,16 @@ class CodeBlockWidget extends WidgetType {
       let timer: number | undefined;
       let dirty = false;
       let composing = false;
-      const commit = () => commitCodeBlock(this.editor, this.from, editablePlainText(code), undefined);
+      let base = this.source;
+      const commit = () => {
+        const value = editablePlainText(code);
+        const resync = commitCodeBlock(this.editor, this.from, value, undefined, base);
+        if (resync !== undefined) {
+          code.textContent = resync;
+          highlightCode(code, resync, this.language);
+        }
+        base = resync ?? value;
+      };
       const commitIfDirty = () => {
         if (!dirty) return;
         dirty = false;
@@ -3434,14 +3505,22 @@ function commitIndentedCode(editor: EditorView, from: number, source: string): v
   }
 }
 
-function commitCodeBlock(editor: EditorView, from: number, source: string | undefined, language: string | undefined): void {
+/**
+ * Writes a code block's language or content back to the document. When `base`
+ * (the text the block editor started from) is given, a change made to the
+ * block from elsewhere in the meantime is merged instead of overwritten. The
+ * return value is the block's text when the editor must show it instead of
+ * its own, because the two edits overlapped.
+ */
+function commitCodeBlock(editor: EditorView, from: number, source: string | undefined, language: string | undefined, base?: string): string | undefined {
   const opening = editor.state.doc.lineAt(Math.min(from, editor.state.doc.length));
   const match = opening.text.match(/^(\s*)(```|~~~)\s*([^\s`]*)/u);
-  if (!match) return;
+  if (!match) return undefined;
   let closing = opening.number + 1;
   const closePattern = new RegExp(`^\\s*${match[2]}\\s*$`, 'u');
   while (closing <= editor.state.doc.lines && !closePattern.test(editor.state.doc.line(closing).text)) closing++;
-  if (closing > editor.state.doc.lines) return;
+  if (closing > editor.state.doc.lines) return undefined;
+  let resync: string | undefined;
   const changes: { from: number; to: number; insert: string }[] = [];
   if (language !== undefined && language !== (match[3] ?? '')) {
     changes.push({ from: opening.from, to: opening.to, insert: `${match[1] ?? ''}${match[2] ?? '```'}${language}` });
@@ -3449,12 +3528,24 @@ function commitCodeBlock(editor: EditorView, from: number, source: string | unde
   if (source !== undefined) {
     const closingLine = editor.state.doc.line(closing);
     const { from: contentFrom, to: contentTo } = codeContentRange(editor.state, opening.to, closingLine.from);
-    const replacement = source.replace(/\r?\n$/u, '');
-    if (editor.state.sliceDoc(contentFrom, contentTo) !== replacement) {
+    const current = editor.state.sliceDoc(contentFrom, contentTo);
+    let replacement = source.replace(/\r?\n$/u, '');
+    if (base !== undefined) {
+      const merged = mergeBlockEdit(base.replace(/\r?\n$/u, ''), replacement, current);
+      replacement = merged.text;
+      if (merged.conflict) {
+        setSyncState('conflict');
+        resync = current;
+      } else if (replacement !== source.replace(/\r?\n$/u, '')) {
+        resync = replacement;
+      }
+    }
+    if (current !== replacement) {
       changes.push({ from: contentFrom, to: contentTo, insert: replacement });
     }
   }
   if (changes.length) editor.dispatch({ changes });
+  return resync;
 }
 
 function codeContentRange(state: EditorState, openingTo: number, closingFrom: number): { from: number; to: number } {
@@ -5101,9 +5192,10 @@ function addInlineDecorations(
       output.push({ from: start + markerLength, to: end - markerLength, decoration: Decoration.mark({ class: className }) });
     }
   }
-  for (const match of text.matchAll(/\$([^$\n]+)\$/gu)) {
-    const start = lineFrom + (match.index ?? 0);
-    const end = start + match[0].length;
+  for (const range of inlineMathRanges(text)) {
+    const start = lineFrom + range.from;
+    const end = lineFrom + range.to;
+    const expression = text.slice(range.from + 1, range.to - 1);
     if (linkRanges.some((range) => start < range.end && end > range.start)) continue;
     const expanded = selectionIntersects(selectionFrom, selectionTo, start, end);
     if (expanded) {
@@ -5115,7 +5207,7 @@ function addInlineDecorations(
       addMetaDecoration(output, end - 1, end, true);
     } else {
       output.push({ from: start, to: end, decoration: Decoration.replace({
-        widget: new MathWidget(match[1] ?? '', false, editor, start),
+        widget: new MathWidget(expression, false, editor, start),
       }) });
     }
   }

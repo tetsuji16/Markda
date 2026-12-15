@@ -62,4 +62,22 @@ describe('workspace Markdown links', () => {
     ]);
     expect(edits.map(edit => edit.insert)).toEqual(['../../../assets/shared.md', '/repo/assets/shared.md']);
   });
+
+  it('does not treat text across a blank line or a spaced bracket as a link', () => {
+    const text = '[foo\n\nbar](across.md) [spaced] (spaced.md) [ok](ok.md)';
+    expect(extractLocalLinks(text).map(link => link.href)).toEqual(['ok.md']);
+  });
+
+  it('does not start a code span at an escaped backtick', () => {
+    const text = '\\`not code [a](a.md) and `real [b](b.md)` done';
+    expect(extractLocalLinks(text).map(link => link.href)).toEqual(['a.md']);
+  });
+
+  it('percent-encodes absolute destinations and matches paths without case when asked', () => {
+    const text = '[abs](/repo/Old%20Name.md) [rel](./OLD%20NAME.md)';
+    const edits = renameLinkEdits(text, '/repo/source.md', [{ oldPath: '/repo/Old Name.md', newPath: '/repo/New Name.md' }], { caseInsensitive: true });
+    expect(edits.map(edit => edit.insert)).toEqual(['/repo/New%20Name.md', './New%20Name.md']);
+    expect(renameLinkEdits(text, '/repo/source.md', [{ oldPath: '/repo/Old Name.md', newPath: '/repo/New Name.md' }], { caseInsensitive: false })
+      .map(edit => edit.insert)).toEqual(['/repo/New%20Name.md']);
+  });
 });

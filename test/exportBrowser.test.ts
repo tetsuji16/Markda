@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { browserArgs, exportFailureMessage, findBrowserExecutable, isValidPdf, isValidPng, staticRenderedDocument, verifyRenderedHtml } from '../src/exportBrowser.js';
+import { brokenImageCount, browserArgs, exportFailureMessage, findBrowserExecutable, isValidPdf, isValidPng, staticRenderedDocument, verifyRenderedHtml } from '../src/exportBrowser.js';
 
 describe('headless browser export helpers', () => {
   it('discovers browsers on PATH after checking an explicitly configured location', async () => {
@@ -65,5 +65,11 @@ describe('headless browser export helpers', () => {
     expect(exportFailureMessage(new Error('The export destination folder is unavailable or read-only.'))).toContain('read-only');
     expect(exportFailureMessage(new Error('External export command exited with code 2.'))).toBe('Export failed. Check that the browser and destination are available, then retry.');
     expect(exportFailureMessage(new Error('spawn C:\\Users\\private\\browser.exe ENOENT'))).not.toContain('private');
+  });
+
+  it('reads the broken image count from the root element only', () => {
+    expect(brokenImageCount('<html lang="en" data-markda-broken-images="2"><body></body></html>')).toBe(2);
+    expect(brokenImageCount('<html><body data-markda-broken-images="5"></body></html>')).toBe(0);
+    expect(brokenImageCount('<html><body></body></html>')).toBe(0);
   });
 });

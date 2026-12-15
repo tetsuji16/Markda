@@ -1,9 +1,13 @@
 import * as vscode from 'vscode';
 import type { Heading } from './protocol.js';
 
-export class OutlineProvider implements vscode.TreeDataProvider<HeadingItem> {
+export class OutlineProvider implements vscode.TreeDataProvider<HeadingItem>, vscode.Disposable {
   private readonly changeEmitter = new vscode.EventEmitter<HeadingItem | undefined>();
   readonly onDidChangeTreeData = this.changeEmitter.event;
+
+  dispose(): void {
+    this.changeEmitter.dispose();
+  }
   private roots: HeadingItem[] = [];
   private headings: readonly Heading[] = [];
   private cursor = 0;

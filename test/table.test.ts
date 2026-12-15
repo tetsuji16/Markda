@@ -15,8 +15,30 @@ describe('Markdown table model', () => {
     expect(tableCursor(source, table, source.indexOf('1'))).toEqual({ row: 0, column: 1 });
   });
 
-  it('handles escaped and code-span pipes', () => {
-    expect(splitTableRow('| a\\|b | `x|y` | z |')).toEqual(['a\\|b', '`x|y`', 'z']);
+  it('splits cells like the renderer: escaped pipes stay, code-span pipes split', () => {
+    expect(splitTableRow('| a\\|b | `x|y` | z |')).toEqual(['a\\|b', '`x', 'y`', 'z']);
+    expect(splitTableRow('| a | b \\|')).toEqual(['a', 'b \\|']);
+    expect(splitTableRow('| a | b \\\\|')).toEqual(['a', 'b \\\\|']);
+    expect(splitTableRow('a | b')).toEqual(['a', 'b']);
+    expect(splitTableRow('| only |')).toEqual(['only']);
+  });
+
+  it('ends the table at a line that starts another block', () => {
+    const text = '| H | V |\n| --- | --- |\n| a | b |\n# Heading | not a row\n> quote | not a row\n- item | not a row';
+    const table = findMarkdownTable(text, text.indexOf('| a'))!;
+    expect(table.rows).toEqual([['a', 'b']]);
+    expect(text.slice(table.from, table.to)).toBe('| H | V |\n| --- | --- |\n| a | b |');
+    expect(findMarkdownTable(text, text.indexOf('# Heading'))).toBeUndefined();
+  });
+
+  it('starts the table at the header that matches the delimiter row', () => {
+    const text = 'prose with a | pipe\n| H | V |\n| --- | --- |\n| a | b |';
+    const table = findMarkdownTable(text, text.indexOf('| a'))!;
+    expect(table.header).toEqual(['H', 'V']);
+    expect(table.startLine).toBe(1);
+    expect(text.slice(table.from, table.to)).toBe('| H | V |\n| --- | --- |\n| a | b |');
+    expect(findMarkdownTable(text, 0)).toBeUndefined();
+    expect(findMarkdownTable('| A | B | C |\n| --- | --- |\n| 1 | 2 | 3 |', 0)).toBeUndefined();
   });
 
   it('adds, deletes and aligns rows and columns', () => {

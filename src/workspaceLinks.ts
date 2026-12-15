@@ -3,6 +3,10 @@ import MarkdownIt from 'markdown-it';
 import { decodeHTML } from 'entities';
 import { parseDocumentLink } from './documentLink.js';
 
+export { localImageSources, namesMentioned } from './imageAudit.js';
+// Loaded on demand by the extension host so the parser stays out of activation.
+export { headingAnchors } from './markdownFeatures.js';
+
 export interface LinkRange {
   from: number;
   to: number;
@@ -67,6 +71,7 @@ function excluded(text: string): boolean[] {
       i = end;
       continue;
     }
+    if (text[i] === '`' && isEscaped(text, i)) { i++; continue; }
     if (text[i] === '`') {
       let size = 1;
       while (text[i + size] === '`') size++;
@@ -122,11 +127,19 @@ export function extractLocalLinks(text: string): LinkRange[] {
     add(from + Number(angle), from + raw.length - Number(angle));
   }
 
+  // A link's text cannot span a blank line, which ends the paragraph.
+  const blank = Array<boolean>(text.length).fill(false);
+  for (const match of text.matchAll(/(?:\r\n|\r|\n)[ \t]*(?=\r\n|\r|\n|$)/gu)) {
+    blank.fill(true, match.index ?? 0, (match.index ?? 0) + match[0].length);
+  }
   for (let close = 0; close < text.length; close++) {
     if (mask[close] || text[close] !== ']' || isEscaped(text, close)) continue;
+    // An inline link's destination follows the closing bracket directly.
+    if (text[close + 1] !== '(') continue;
     let bracketDepth = 0;
     let opening = -1;
     for (let index = close - 1; index >= 0; index--) {
+      if (blank[index]) break;
       if (mask[index]) continue;
       if (text[index] === ']' && !isEscaped(text, index)) bracketDepth++;
       else if (text[index] === '[' && !isEscaped(text, index)) {
@@ -135,10 +148,7 @@ export function extractLocalLinks(text: string): LinkRange[] {
       }
     }
     if (opening < 0) continue;
-    let cursor = close + 1;
-    while (cursor < text.length && /[ \t\r\n]/u.test(text[cursor]!)) cursor++;
-    if (text[cursor] !== '(') continue;
-    cursor++;
+    let cursor = close + 2;
     while (cursor < text.length && /[ \t\r\n]/u.test(text[cursor]!)) cursor++;
     let from = cursor;
     let to = cursor;
@@ -187,25 +197,37 @@ function canonical(value: string, api: typeof path.posix): string {
   return api.normalize(api.isAbsolute(value) ? value : api.resolve(value));
 }
 
-function applyRename(value: string, renames: PathRename[], api: typeof path.posix): string {
+export interface RenameOptions {
+  /** Compare paths without regard to letter case, as on Windows and macOS file systems. */
+  caseInsensitive?: boolean;
+}
+
+const defaultCaseInsensitive = process.platform === 'win32' || process.platform === 'darwin';
+
+function applyRename(value: string, renames: PathRename[], api: typeof path.posix, caseInsensitive: boolean): string {
   const resolved = canonical(value, api);
+  const fold = (item: string) => caseInsensitive ? item.toLowerCase() : item;
+  const key = fold(resolved);
   const candidates = renames
     .map(rename => ({ oldPath: canonical(rename.oldPath, api), newPath: canonical(rename.newPath, api) }))
-    .filter(rename => resolved === rename.oldPath || resolved.startsWith(rename.oldPath + api.sep))
+    .filter(rename => key === fold(rename.oldPath) || key.startsWith(fold(rename.oldPath).replace(/[\\/]$/u, '') + api.sep))
     .sort((a, b) => b.oldPath.length - a.oldPath.length);
   const match = candidates[0];
-  return match ? api.join(match.newPath, api.relative(match.oldPath, resolved)) : resolved;
+  if (!match) return resolved;
+  const rest = resolved.slice(match.oldPath.replace(/[\\/]$/u, '').length);
+  return api.normalize(match.newPath.replace(/[\\/]$/u, '') + rest);
 }
 
 function encodePath(value: string): string {
-  return value.split('/').map((part, index) => index === 0 && part === '..' ? part : encodeURIComponent(part)).join('/');
+  return value.split('/').map((part, index) => (index === 0 && (part === '..' || /^[A-Za-z]:$/u.test(part))) ? part : encodeURIComponent(part)).join('/');
 }
 
 /** Rewrites relative links affected by file/folder renames, including a move of the source document. */
-export function renameLinkEdits(text: string, sourcePath: string, renames: PathRename[]): LinkEdit[] {
+export function renameLinkEdits(text: string, sourcePath: string, renames: PathRename[], options: RenameOptions = {}): LinkEdit[] {
+  const caseInsensitive = options.caseInsensitive ?? defaultCaseInsensitive;
   const api = pathApi(sourcePath);
   const oldSource = canonical(sourcePath, api);
-  const newSource = applyRename(oldSource, renames, api);
+  const newSource = applyRename(oldSource, renames, api, caseInsensitive);
   const oldDir = api.dirname(oldSource);
   const newDir = api.dirname(newSource);
   const edits: LinkEdit[] = [];
@@ -218,13 +240,13 @@ export function renameLinkEdits(text: string, sourcePath: string, renames: PathR
     const pathPart = link.href.split(/[?#]/u, 1)[0]!;
     const suffix = link.href.slice(pathPart.length);
     const absoluteTarget = api.isAbsolute(target.path) ? canonical(target.path, api) : canonical(api.resolve(oldDir, target.path), api);
-    const movedTarget = applyRename(absoluteTarget, renames, api);
+    const movedTarget = applyRename(absoluteTarget, renames, api, caseInsensitive);
     if (absoluteTarget === movedTarget && oldDir === newDir) continue;
     const replacement = api.relative(newDir, movedTarget).replace(/\\/gu, '/');
     const relativeWithPrefix = pathPart.startsWith('./') && !replacement.startsWith('../') && replacement !== '.'
       ? `./${replacement}`
       : replacement;
-    const insert = `${pathPart.startsWith('/') ? movedTarget.replace(/\\/gu, '/') : encodePath(relativeWithPrefix)}${suffix}`;
+    const insert = `${encodePath(pathPart.startsWith('/') ? movedTarget.replace(/\\/gu, '/') : relativeWithPrefix)}${suffix}`;
     // Preserve backslash escaping for destinations that used escaped punctuation.
     const escapedInsert = rawHref.includes('\\(') ? insert.replace(/\(/gu, '\\(').replace(/\)/gu, '\\)') : insert;
     if (escapedInsert === rawHref) continue;

@@ -18,7 +18,7 @@ Markda 0.1 是预览版。
 2. 打开 Markdown 文件。如果文件在 VS Code 标准文本编辑器中打开，请在编辑器标题中选择 **Open with markda**，运行 **Markda: Open with Markda**，或在编辑器标签菜单中选择 **Reopen Editor With… → Markda**。
 3. 直接编辑渲染后的文档。需要编辑 Markdown 源码时，使用 `</>` 按钮或 **Markda: Toggle Source Code Mode**。
 
-Markda 支持 `.md`、`.markdown`、`.mdown`、`.mkd`、`.mkdn`、`.mdwn` 和 `.txt` 文件。要返回 VS Code 内置编辑器，请在 Markda 编辑器标题中选择 **Reopen with Another Editor**。
+Markda 默认打开 `.md`、`.markdown`、`.mdown`、`.mkd`、`.mkdn` 和 `.mdwn` 文件。`.txt` 文件在 VS Code 文本编辑器中打开；如需在 Markda 中编辑，请使用编辑器标题或资源管理器右键菜单中的 **使用 markda 打开**，或按下文说明将 `.txt` 关联到 Markda。要返回 VS Code 内置编辑器，请在 Markda 编辑器标题中选择 **Reopen with Another Editor**。
 
 ![Markda — 编辑渲染后的文档，同时保留简洁、可移植的 Markdown 源码](../media/marketing/marketplace-hero.png)
 
@@ -91,7 +91,7 @@ Markda 提供的快捷键默认关闭，以免覆盖 VS Code 快捷键。启用 
 ## 要求和支持范围
 
 - VS Code Desktop 1.100 或更高版本
-- 支持本地或远程桌面扩展宿主；此版本不是面向 `vscode.dev` 的 Web 扩展
+- 仅支持 VS Code Desktop 的本地工作区。在 Remote SSH、WSL、Dev Containers 和 Codespaces 窗口中 Markda 会自动停用，且它不是面向 `vscode.dev` 的 Web 扩展
 - 支持 HTML 和 PDF 导出。其他格式可配置外部导出目标，但不会附带转换工具。
 - 扩展 UI 支持英语、阿拉伯语、德语、西班牙语、法语、日语、韩语、巴西葡萄牙语、俄语、简体中文和繁体中文。VS Code 会使用设置中选择的显示语言。
 

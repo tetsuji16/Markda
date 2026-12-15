@@ -29,18 +29,30 @@ export function findMarkdownTable(source: string, offset: number, activeLineNumb
   }
   if (tableLines.length < 2) return undefined;
 
+  // Like the renderer, a table starts at the first header line followed by a
+  // delimiter row with the same number of cells. Lines above it, such as a
+  // paragraph line that happens to contain a pipe, are not part of the table.
   let separatorLine = -1;
   for (let index = 1; index < tableLines.length; index++) {
     const cells = splitTableRow(tableLines[index]?.text ?? '');
-    if (cells.length > 0 && cells.every(isSeparatorCell)) {
+    if (cells.length > 0 && cells.every(isSeparatorCell)
+      && cells.length === splitTableRow(tableLines[index - 1]?.text ?? '').length) {
       separatorLine = index;
       break;
     }
   }
-  if (separatorLine !== 1) return undefined;
+  if (separatorLine < 1 || separatorLine - 1 > linesBeforeActive) return undefined;
+  tableLines.splice(0, separatorLine - 1);
+  linesBeforeActive -= separatorLine - 1;
+  separatorLine = 1;
+  const bodyEndIndex = tableLines.findIndex((line, index) => index > 1 && (bodyEnd.test(line.text) || /^(?: {4,}|\t)/u.test(line.text)));
+  if (bodyEndIndex !== -1) {
+    if (linesBeforeActive >= bodyEndIndex) return undefined;
+    tableLines.splice(bodyEndIndex);
+  }
   const header = splitTableRow(tableLines[0]?.text ?? '');
   const separator = splitTableRow(tableLines[separatorLine]?.text ?? '');
-  const columnCount = Math.max(header.length, separator.length);
+  const columnCount = header.length;
   if (columnCount === 0) return undefined;
   const rows = tableLines.slice(separatorLine + 1).map((line) => normalizeRow(splitTableRow(line.text), columnCount));
   const from = tableLines[0]?.from ?? 0;
@@ -145,48 +157,46 @@ export function tableCursor(source: string, table: MarkdownTable, offset: number
   return { row, column: columnAt(line) };
 }
 
+/**
+ * Splits a table row the way GitHub-flavored Markdown and the renderer do:
+ * every pipe that is not directly preceded by a backslash separates cells,
+ * also inside code spans. A pipe at the very start or end of the row is the
+ * table's border, not an empty cell.
+ */
 export function splitTableRow(line: string): string[] {
-  let value = line.trim();
-  if (value.startsWith('|')) value = value.slice(1);
-  if (value.endsWith('|') && !value.endsWith('\\|')) value = value.slice(0, -1);
+  const value = line.trim();
   const cells: string[] = [];
   let cell = '';
   let escaped = false;
-  let codeFence = 0;
-  for (let index = 0; index < value.length; index++) {
-    const character = value[index] ?? '';
-    if (escaped) {
-      cell += character;
-      escaped = false;
-    } else if (character === '\\') {
-      cell += character;
-      escaped = true;
-    } else if (character === '`') {
-      codeFence = codeFence === 0 ? 1 : 0;
-      cell += character;
-    } else if (character === '|' && codeFence === 0) {
-      cells.push(cell.trim());
+  for (const character of value) {
+    if (character === '|' && !escaped) {
+      cells.push(cell);
       cell = '';
     } else {
       cell += character;
     }
+    escaped = character === '\\';
   }
-  cells.push(cell.trim());
-  return cells;
+  cells.push(cell);
+  if (cells.length > 1 && cells[0] === '') cells.shift();
+  if (cells.length > 1 && cells.at(-1) === '') cells.pop();
+  return cells.map((item) => item.trim());
 }
 
 function columnAt(line: string): number {
   let column = line.trimStart().startsWith('|') ? -1 : 0;
   let escaped = false;
-  let code = false;
   for (const character of line) {
-    if (escaped) escaped = false;
-    else if (character === '\\') escaped = true;
-    else if (character === '`') code = !code;
-    else if (character === '|' && !code) column++;
+    if (character === '|' && !escaped) column++;
+    escaped = character === '\\';
   }
   return Math.max(0, column);
 }
+
+// In the renderer, a line that starts another block ends the table body even
+// when it contains a pipe: headings, block quotes, lists, fences, rules, HTML,
+// and indented code. (The header row itself is matched before these blocks.)
+const bodyEnd = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|[-+*](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|```|~~~|<[a-zA-Z/!?]|(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$)/u;
 
 function isTableLine(line: string): boolean {
   const trimmed = line.trim();
