@@ -1,10 +1,55 @@
-## 0.1.44 - 2026-11-02
-
-- Add automatic and manual file encoding selection, with unsaved-change protection.
-
 # Changelog
 
 All notable changes to Markda are documented in this file.
+
+## 0.1.45 - 2026-12-15
+
+Editing and sync
+- Keep typing that has not reached VS Code yet when the file changes outside
+  the editor, and stop treating edits from another view as Markda's own
+  (#47, #70).
+- Merge outside changes into a code block that is being edited instead of
+  overwriting them, and show a conflict when both touch the same lines (#52).
+- Keep each line ending in files that mix CRLF and LF (#49).
+- Heading rename, promote, demote, and move commands now read the current
+  document, so they keep the `#` markers and act on the right heading
+  (#54, #57).
+- Task checkboxes in the preview toggle the right list item (#58).
+- Enter and fence detection follow CommonMark fence rules (#59).
+- Pasted HTML keeps code that contains backticks, and link targets with
+  brackets or spaces (#50).
+
+Rendering
+- Dollar amounts such as `$5 and $10` no longer turn into math, and math
+  preprocessing skips fenced code (#63, #72).
+- Table detection and cell splitting match the renderer, including escaped
+  pipes and pipes in code (#66).
+- Outline, heading anchors, the preview, and link checks use one heading
+  model, so anchors and clicks line up (#67).
+- Protocol-relative image URLs (`//host/image.png`) are treated as remote
+  images (#60).
+
+Export
+- External export commands can be cancelled, time out after 10 minutes, and
+  stop their whole process tree (#48, #61).
+- The external tool picker shows the exact command line that will run (#68).
+- Multibyte UTF-8 output from external tools is no longer garbled (#69).
+- A broken image no longer fails a PDF or image export; Markda reports how
+  many images could not be loaded (#56).
+
+Workspace
+- Applying a style preset works in a window with no folder open (#51).
+- Link checks no longer follow symbolic links out of the workspace (#53).
+- The unused-image audit finds images in HTML `<img>` tags and reference
+  links, and checks other documents before offering to delete (#62).
+- Renaming files updates more kinds of links correctly, including on
+  case-insensitive file systems (#64).
+- Release resources held by the file and outline views (#55).
+- The documentation now says Markda supports local workspaces only (#71).
+
+## 0.1.44 - 2026-11-02
+
+- Add automatic and manual file encoding selection, with unsaved-change protection.
 
 ## 0.1.43 - 2026-10-27
 
