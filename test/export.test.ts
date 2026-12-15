@@ -87,6 +87,27 @@ describe('HTML export', () => {
     expect(() => mermaidExportScript('', 'bad\'nonce')).toThrow();
   });
 
+  it('finishes the export with broken images marked instead of failing it', async () => {
+    const script = exportReadinessScript('export-nonce', true).replace(/^<script[^>]*>|<\/script>$/gu, '');
+    const marked: string[] = [];
+    const root = { dataset: {} as Record<string, string> };
+    const document = {
+      documentElement: root,
+      images: [
+        { decode: () => Promise.reject(new Error('missing')), setAttribute: (name: string) => marked.push(name) },
+        { decode: () => Promise.resolve(), setAttribute: (name: string) => marked.push(name) },
+      ],
+      fonts: { ready: Promise.resolve() },
+    };
+    const ready = new Promise<void>((resolve) => {
+      new Function('document', 'dispatchEvent', 'Event', script)(document, () => resolve(), class { constructor(readonly type: string) {} });
+    });
+    await ready;
+    expect(root.dataset['markdaExportState']).toBe('export-nonce:ready');
+    expect(root.dataset['markdaBrokenImages']).toBe('1');
+    expect(marked).toEqual(['data-markda-broken-image']);
+  });
+
   it('accepts only a probed height bound to the export nonce on the root element', () => {
     expect(parseProbedHeight('<!DOCTYPE html>\n<html lang="en" data-markda-height="n0nce:2317"><head>', 'n0nce')).toBe(2317);
     // Raw HTML can merge `<html data-markda-height>` onto the root element, but it cannot know the nonce.
