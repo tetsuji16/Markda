@@ -2,7 +2,7 @@
 
 ## Scope
 
-Markda is a source-preserving Markdown custom editor for VS Code Desktop. It supports local and remote desktop extension hosts on Windows, macOS, and Linux. It is not a web or mobile extension. Supported file extensions are `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdwn`, and `.txt`.
+Markda is a source-preserving Markdown custom editor for VS Code Desktop. It supports local VS Code Desktop workspaces on Windows, macOS, and Linux and turns itself off in remote windows (Remote SSH, WSL, Dev Containers, Codespaces). It is not a web or mobile extension. Supported file extensions are `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdwn`, and `.txt`.
 
 Markda does not collect telemetry. External URLs and remote resources follow the configured security policy.
 

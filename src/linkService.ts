@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { parseDocumentLink, isMarkdownDocumentPath } from './documentLink.js';
 import { headingAnchors } from './markdownFeatures.js';
 import { isPathInside } from './pathSecurity.js';
+import { realpath } from 'node:fs/promises';
 
 const pattern = '**/*.{md,markdown,mdown,mkd,mkdn,mdwn,txt}';
 const exclude = '**/{node_modules,.git,dist,build}/**';
@@ -69,7 +70,7 @@ export class LinkService implements vscode.Disposable, vscode.TreeDataProvider<v
     const version = document.version;
     const text = document.getText();
     const results: vscode.Diagnostic[] = [];
-    const targets = new Map<string, Promise<string | undefined>>();
+    const targets = new Map<string, Promise<string | undefined | null>>();
     // This check runs automatically when a document is opened, so the document
     // content controls which paths are touched. Apply the same boundary as link
     // navigation: never stat or read outside the workspace (or, for a standalone
@@ -85,8 +86,9 @@ export class LinkService implements vscode.Disposable, vscode.TreeDataProvider<v
       let message: string | undefined;
       if (uri.toString() !== document.uri.toString()) {
         const key = `${uri.toString()}|${Boolean(fragment)}`;
-        if (!targets.has(key)) targets.set(key, this.readTarget(uri, Boolean(fragment)));
+        if (!targets.has(key)) targets.set(key, this.readTarget(uri, Boolean(fragment), allowedRoot));
         const source = await targets.get(key);
+        if (source === null) continue;
         if (source === undefined) message = vscode.l10n.t('Link target does not exist or cannot be read: {0}', link.href);
         else if (fragment && isMarkdownDocumentPath(uri.fsPath)) message = missingAnchor(source, fragment);
       } else if (fragment) message = missingAnchor(text, fragment);
@@ -99,7 +101,18 @@ export class LinkService implements vscode.Disposable, vscode.TreeDataProvider<v
     if (generation === this.generation && version === document.version) this.diagnostics.set(document.uri, results);
   }
 
-  private async readTarget(uri: vscode.Uri, withContent: boolean): Promise<string | undefined> {
+  /**
+   * Returns the target's text ('' when its content is not needed), undefined
+   * when it is missing or unreadable, and null when a symbolic link leads
+   * outside the allowed folder, which is then neither read nor reported.
+   */
+  private async readTarget(uri: vscode.Uri, withContent: boolean, allowedRoot: string): Promise<string | undefined | null> {
+    try {
+      const [root, target] = await Promise.all([realpath(allowedRoot), realpath(uri.fsPath)]);
+      if (!isPathInside(root, target)) return null;
+    } catch {
+      return undefined;
+    }
     try {
       await vscode.workspace.fs.stat(uri);
       if (!withContent || !isMarkdownDocumentPath(uri.fsPath)) return '';

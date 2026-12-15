@@ -91,7 +91,7 @@ Markda 提供的快捷键默认关闭，以免覆盖 VS Code 快捷键。启用 
 ## 要求和支持范围
 
 - VS Code Desktop 1.100 或更高版本
-- 支持本地或远程桌面扩展宿主；此版本不是面向 `vscode.dev` 的 Web 扩展
+- 仅支持 VS Code Desktop 的本地工作区。在 Remote SSH、WSL、Dev Containers 和 Codespaces 窗口中 Markda 会自动停用，且它不是面向 `vscode.dev` 的 Web 扩展
 - 支持 HTML 和 PDF 导出。其他格式可配置外部导出目标，但不会附带转换工具。
 - 扩展 UI 支持英语、阿拉伯语、德语、西班牙语、法语、日语、韩语、巴西葡萄牙语、俄语、简体中文和繁体中文。VS Code 会使用设置中选择的显示语言。
 

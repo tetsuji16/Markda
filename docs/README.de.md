@@ -91,7 +91,7 @@ Standardmäßig erfordern Remote-Ressourcen eine Bestätigung und unsicheres HTM
 ## Voraussetzungen und Umfang
 
 - VS Code Desktop 1.100 oder neuer
-- Lokale oder Remote-Desktop-Extension-Hosts; diese Version ist keine Web-Extension für `vscode.dev`
+- Nur lokale Workspaces in VS Code Desktop. In Remote-SSH-, WSL-, Dev-Container- und Codespaces-Fenstern deaktiviert sich Markda, und es ist keine Web-Extension für `vscode.dev`
 - HTML- und PDF-Export werden unterstützt. Andere Formate können als externe Exportziele konfiguriert werden; ihre Konvertierungswerkzeuge werden nicht mitgeliefert.
 - Die Extension-UI ist lokalisiert für Englisch, Arabisch, Deutsch, Spanisch, Französisch, Japanisch, Koreanisch, Brasilianisches Portugiesisch, Russisch, Vereinfachtes Chinesisch und Traditionelles Chinesisch. VS Code verwendet die in seinen Einstellungen gewählte Anzeigesprache.
 

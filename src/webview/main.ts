@@ -2140,9 +2140,17 @@ function schedulePreviewRender(): void {
   previewTimer = window.setTimeout(renderPreview, settings.previewUpdateDelay);
 }
 
+/**
+ * A protocol-relative address such as `//host/image.png` resolves to https in
+ * the webview, so it is remote just like an explicit http or https URL.
+ */
+function isRemoteImageSource(source: string): boolean {
+  return /^\s*(?:https?:|[\\/]{2})/iu.test(source);
+}
+
 function secureImage(image: HTMLImageElement): void {
   const source = image.getAttribute('src') ?? '';
-  if (/^https?:/iu.test(source)) {
+  if (isRemoteImageSource(source)) {
     if (settings.security.allowRemoteResources === 'always') return;
     const blocked = document.createElement('span');
     blocked.className = 'markda-remote-blocked';
@@ -2704,7 +2712,7 @@ class InlineImageWidget extends WidgetType {
     container.setAttribute('role', 'button');
     container.setAttribute('aria-label', t('imageEdit', this.alt || this.source));
     container.title = t('imageEdit', this.alt || t('image'));
-    if (/^https?:/iu.test(this.source) && settings.security.allowRemoteResources !== 'always') {
+    if (isRemoteImageSource(this.source) && settings.security.allowRemoteResources !== 'always') {
       container.classList.add('markda-inline-image-blocked');
       container.textContent = this.alt || t('remoteImage');
     } else {
@@ -3010,7 +3018,7 @@ class ImageWidget extends WidgetType {
     if (configuredWidth) figure.style.width = `${Math.max(10, Math.min(100, Number(configuredWidth)))}%`;
     const image = document.createElement('img');
     image.alt = this.alt;
-    if (/^https?:/iu.test(this.source) && settings.security.allowRemoteResources !== 'always') {
+    if (isRemoteImageSource(this.source) && settings.security.allowRemoteResources !== 'always') {
       const blocked = document.createElement('span');
       blocked.className = 'markda-remote-blocked';
       blocked.textContent = t('remoteImageBlocked', this.alt || this.source);
@@ -3029,7 +3037,7 @@ class ImageWidget extends WidgetType {
     editButton.type = 'button';
     editButton.textContent = t('editHere');
     controls.append(editButton);
-    if (!/^(?:https?:|data:|vscode-webview:)/iu.test(this.source)) {
+    if (!isRemoteImageSource(this.source) && !/^(?:data:|vscode-webview:)/iu.test(this.source)) {
       const actions: readonly ['move' | 'copy' | 'delete', string][] = [
         ['move', t('moveRename')],
         ['copy', t('copyAction')],

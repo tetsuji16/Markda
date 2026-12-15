@@ -4,9 +4,13 @@ import * as vscode from 'vscode';
 const markdownPattern = '**/*.{md,markdown,mdown,mkd,mkdn,mdwn,txt}';
 type Node = FolderItem | FileItem;
 
-export class FileProvider implements vscode.TreeDataProvider<Node> {
+export class FileProvider implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   private readonly changeEmitter = new vscode.EventEmitter<Node | undefined>();
   readonly onDidChangeTreeData = this.changeEmitter.event;
+
+  dispose(): void {
+    this.changeEmitter.dispose();
+  }
   private files: readonly vscode.Uri[] = [];
   private roots: Node[] = [];
   private contentRoots: Node[] = [];

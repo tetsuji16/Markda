@@ -91,7 +91,7 @@ De forma predeterminada, se pide confirmación antes de cargar recursos remotos 
 ## Requisitos y alcance
 
 - VS Code Desktop 1.100 o posterior
-- Hosts de extensión de escritorio locales o remotos; esta versión no es una extensión web para `vscode.dev`.
+- Solo áreas de trabajo locales de VS Code Desktop. Markda se desactiva en ventanas de Remote SSH, WSL, Dev Containers y Codespaces, y no es una extensión web para `vscode.dev`.
 - Se admiten las exportaciones HTML y PDF. Se pueden configurar destinos externos para otros formatos, pero no se incluyen herramientas de conversión.
 - La interfaz de la extensión está localizada en inglés, árabe, alemán, español, francés, japonés, coreano, portugués brasileño, ruso, chino simplificado y chino tradicional. VS Code usa el idioma de visualización elegido en sus ajustes.
 

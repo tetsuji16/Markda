@@ -116,7 +116,7 @@ By default, remote resources require confirmation and unsafe HTML is disabled. I
 ## Requirements and scope
 
 - VS Code Desktop 1.100 or later
-- Local or remote desktop extension hosts; this release is not a web extension for `vscode.dev`
+- Local VS Code Desktop workspaces only. Markda turns itself off in Remote SSH, WSL, Dev Containers, and Codespaces windows, and it is not a web extension for `vscode.dev`
 - HTML and PDF export are supported. Other formats can be configured as external export targets; their conversion tools are not bundled.
 - The extension UI is localized for English, Arabic, German, Spanish, French, Japanese, Korean, Brazilian Portuguese, Russian, Simplified Chinese, and Traditional Chinese. VS Code uses the display language selected in its settings.
 

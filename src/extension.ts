@@ -46,6 +46,8 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   context.subscriptions.push(
+    outline,
+    files,
     editor,
     links,
     backlinks,
@@ -436,11 +438,13 @@ async function applyWritingPreset(uri?: vscode.Uri): Promise<void> {
   ], { placeHolder: vscode.l10n.t('Choose a writing preset') });
   if (!preset) return;
   const configuration = vscode.workspace.getConfiguration('markda', uri);
+  // A window without a folder has no workspace settings to write to.
+  const target = vscode.workspace.workspaceFolders?.length ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
   await Promise.all([
-    configuration.update('editor.contentWidth', preset.width, vscode.ConfigurationTarget.Workspace),
-    configuration.update('editor.typewriterKeepCentered', preset.typewriter, vscode.ConfigurationTarget.Workspace),
-    configuration.update('markdown.math', true, vscode.ConfigurationTarget.Workspace),
-    configuration.update('markdown.diagrams', true, vscode.ConfigurationTarget.Workspace),
+    configuration.update('editor.contentWidth', preset.width, target),
+    configuration.update('editor.typewriterKeepCentered', preset.typewriter, target),
+    configuration.update('markdown.math', true, target),
+    configuration.update('markdown.diagrams', true, target),
   ]);
 }
 
