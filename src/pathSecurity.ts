@@ -12,6 +12,16 @@ export function isPathInside(parent: string, child: string): boolean {
 }
 
 /**
+ * Returns whether two paths name the same file. Windows and macOS file systems
+ * ignore letter case by default, so `Notes.md` and `notes.md` match there.
+ */
+export function isSamePath(a: string, b: string, caseInsensitive = process.platform === 'win32' || process.platform === 'darwin'): boolean {
+  const left = path.resolve(a);
+  const right = path.resolve(b);
+  return caseInsensitive ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+/**
  * Resolves filesystem links before applying the containment check. An unreadable
  * or missing path is not considered safe for operations that change files.
  */

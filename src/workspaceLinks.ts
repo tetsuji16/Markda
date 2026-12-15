@@ -5,7 +5,7 @@ import { encodeLinkPath, hasPercentEncodedText, parseDocumentLink } from './docu
 
 export { localImageSources, namesMentioned } from './imageAudit.js';
 // Loaded on demand by the extension host so the parser stays out of activation.
-export { headingAnchors } from './markdownFeatures.js';
+export { headingAnchors, htmlAnchors } from './markdownFeatures.js';
 
 export interface LinkRange {
   from: number;

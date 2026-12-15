@@ -7,7 +7,7 @@ import { getStatistics } from './statistics.js';
 import { findMinimalChange } from './textChange.js';
 import { OutlineProvider } from './outlineProvider.js';
 import { getMessageCatalog, isRtlLocale } from './localization.js';
-import { encodeLinkPath, isMarkdownDocumentPath, parseDocumentLink } from './documentLink.js';
+import { encodeLinkPath, opensInMarkdaByDefault, parseDocumentLink } from './documentLink.js';
 import { isPathInside, isRealPathInside, isRealPathOrNearestParentInside } from './pathSecurity.js';
 
 interface EditorView {
@@ -460,7 +460,11 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
       void vscode.window.showWarningMessage(vscode.l10n.t('markda: Links outside the workspace cannot be opened.'));
       return;
     }
-    if (!isMarkdownDocumentPath(target.fsPath)) {
+    // A .txt file opens in Markda only when the user chose it, so follow a link
+    // to one in Markda only if it is already open there.
+    const openInMarkda = opensInMarkdaByDefault(target.fsPath)
+      || [...this.views].some((view) => view.document.uri.toString() === target.toString());
+    if (!openInMarkda) {
       await vscode.commands.executeCommand('vscode.open', target);
       return;
     }

@@ -47,6 +47,14 @@ export function isMarkdownDocumentPath(value: string): boolean {
 }
 
 /**
+ * Files that a link opens in Markda. Plain `.txt` files open in Markda only when
+ * the user chooses it, so a link to one opens it in the default editor.
+ */
+export function opensInMarkdaByDefault(value: string): boolean {
+  return /\.(?:md|markdown|mdown|mkd|mkdn|mdwn)$/iu.test(value);
+}
+
+/**
  * Writes a file path as a Markdown link destination. Only characters that
  * would end or change the destination are percent-encoded (spaces and other
  * white space, `%`, `#`, `?`, angle brackets, and control characters), so

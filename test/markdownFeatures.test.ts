@@ -71,3 +71,12 @@ describe('inline math detection', () => {
     expect(normalizeMathBlocks('~~~\n$$\nx\n$$\n~~~')).toBe('~~~\n$$\nx\n$$\n~~~');
   });
 });
+
+describe('HTML anchors', () => {
+  it('finds ids and named links outside code and front matter', async () => {
+    const { htmlAnchors } = await import('../src/markdownFeatures.js');
+    const text = '---\nid: meta\n---\n<div id="top">\n\nx\n</div>\n\n- item <a name="n1"></a> `<a id="code">`\n<p name="ignored">p</p>\n';
+    expect(htmlAnchors(text).map((anchor) => anchor.id)).toEqual(['top', 'n1']);
+    expect(htmlAnchors('# none').length).toBe(0);
+  });
+});

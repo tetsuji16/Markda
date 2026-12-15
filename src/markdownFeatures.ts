@@ -58,6 +58,47 @@ export function headingAnchors(markdown: string): readonly HeadingAnchor[] {
   return anchors;
 }
 
+export interface HtmlAnchor {
+  id: string;
+  /** Offset of the start of the line (or block) that holds the tag. */
+  from: number;
+}
+
+let htmlAnchorParser: MarkdownIt | undefined;
+
+/**
+ * Lists link targets written as raw HTML: an `id` on any tag, or `name` on an
+ * `<a>` tag, as in `<a id="setup"></a>`. Tags inside code are ignored. GitHub
+ * and other renderers jump to these, so links to them are not broken.
+ */
+export function htmlAnchors(markdown: string): readonly HtmlAnchor[] {
+  if (!/\b(?:id|name)\s*=/iu.test(markdown)) return [];
+  htmlAnchorParser ??= new MarkdownIt({ html: true });
+  const lineStarts = [0];
+  for (const match of markdown.matchAll(/\r\n|\r|\n/gu)) lineStarts.push((match.index ?? 0) + match[0].length);
+  const frontMatterEnd = frontMatterLineCount(markdown);
+  const anchors: HtmlAnchor[] = [];
+  const collect = (html: string, from: number) => {
+    for (const tag of html.matchAll(/<([A-Za-z][\w:-]*)(\s[^<>]*)?>/gu)) {
+      const isLink = tag[1]!.toLowerCase() === 'a';
+      for (const attribute of (tag[2] ?? '').matchAll(/\s(id|name)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/giu)) {
+        if (attribute[1]!.toLowerCase() === 'name' && !isLink) continue;
+        const id = attribute[2] ?? attribute[3] ?? attribute[4] ?? '';
+        if (id) anchors.push({ id, from });
+      }
+    }
+  };
+  for (const token of htmlAnchorParser.parse(markdown, {})) {
+    if (!token.map || token.map[0] < frontMatterEnd) continue;
+    const from = lineStarts[token.map[0]] ?? 0;
+    if (token.type === 'html_block') collect(token.content, from);
+    else if (token.type === 'inline') {
+      for (const child of token.children ?? []) if (child.type === 'html_inline') collect(child.content, from);
+    }
+  }
+  return anchors;
+}
+
 /**
  * Keeps YAML front matter out of rendered output. Without this rule the parser
  * reads it as a thematic break followed by a setext heading made of the YAML
