@@ -18,7 +18,7 @@ Markda 0.1 是预览版。
 2. 打开 Markdown 文件。如果文件在 VS Code 标准文本编辑器中打开，请在编辑器标题中选择 **Open with markda**，运行 **Markda: Open with Markda**，或在编辑器标签菜单中选择 **Reopen Editor With… → Markda**。
 3. 直接编辑渲染后的文档。需要编辑 Markdown 源码时，使用 `</>` 按钮或 **Markda: Toggle Source Code Mode**。
 
-Markda 支持 `.md`、`.markdown`、`.mdown`、`.mkd`、`.mkdn`、`.mdwn` 和 `.txt` 文件。要返回 VS Code 内置编辑器，请在 Markda 编辑器标题中选择 **Reopen with Another Editor**。
+Markda 默认打开 `.md`、`.markdown`、`.mdown`、`.mkd`、`.mkdn` 和 `.mdwn` 文件。`.txt` 文件在 VS Code 文本编辑器中打开；如需在 Markda 中编辑，请使用编辑器标题或资源管理器右键菜单中的 **使用 markda 打开**，或按下文说明将 `.txt` 关联到 Markda。要返回 VS Code 内置编辑器，请在 Markda 编辑器标题中选择 **Reopen with Another Editor**。
 
 ![Markda — 编辑渲染后的文档，同时保留简洁、可移植的 Markdown 源码](../media/marketing/marketplace-hero.png)
 

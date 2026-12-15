@@ -18,7 +18,7 @@ Markda 0.1 es una versión preliminar.
 2. Abre un archivo Markdown. Si se abre en el editor de texto estándar de VS Code, selecciona **Open with markda** en el título del editor, ejecuta **Markda: Open with Markda** o elige **Reopen Editor With… → Markda** en el menú de la pestaña.
 3. Edita el documento renderizado. Usa el botón `</>` o **Markda: Toggle Source Code Mode** cuando quieras trabajar directamente con el código Markdown.
 
-Markda admite archivos `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`, `.mdwn` y `.txt`. Para volver al editor integrado de VS Code, usa **Reopen with Another Editor** en el título del editor Markda.
+Markda abre de forma predeterminada los archivos `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn` y `.mdwn`. Los archivos `.txt` se abren en el editor de texto de VS Code; para editar uno en Markda, usa **Abrir con markda** en el título del editor o en el menú contextual del Explorador, o asocia `.txt` con Markda como se explica más abajo. Para volver al editor integrado de VS Code, usa **Reopen with Another Editor** en el título del editor Markda.
 
 ![Markda — edita el documento renderizado y conserva un código fuente Markdown limpio y portátil](../media/marketing/marketplace-hero.png)
 

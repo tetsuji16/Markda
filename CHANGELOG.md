@@ -46,6 +46,9 @@ Workspace
   case-insensitive file systems (#64).
 - Release resources held by the file and outline views (#55).
 - The documentation now says Markda supports local workspaces only (#71).
+- `.txt` files open in VS Code's text editor by default. Use **Open with
+  markda** or **Markda: Configure File Associations** to edit them in Markda;
+  existing associations keep working (#65).
 
 ## 0.1.44 - 2026-11-02
 

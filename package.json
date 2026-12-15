@@ -100,9 +100,6 @@
           },
           {
             "filenamePattern": "*.mdwn"
-          },
-          {
-            "filenamePattern": "*.txt"
           }
         ],
         "priority": "default"

@@ -13,6 +13,12 @@ describe('editor associations', () => {
     expect(opensWithMarkda({ '*.md': defaultTextEditorViewType }, '*.md')).toBe(false);
   });
 
+  it('opens plain text with Markda only when the user associates it', () => {
+    expect(opensWithMarkda({}, '*.txt')).toBe(false);
+    expect(opensWithMarkda({ '*.txt': markdaViewType }, '*.txt')).toBe(true);
+    expect(applyMarkdaAssociations({}, new Set(['*.txt']))['*.txt']).toBe(markdaViewType);
+  });
+
   it('writes Markda and text-editor defaults for the selected file types', () => {
     const updated = applyMarkdaAssociations({}, new Set(['*.md', '*.markdown']));
 
