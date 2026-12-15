@@ -27,7 +27,7 @@ import {
   collectMathReferences, headingAnchors, installDocumentFeatures, prepareMathExpression,
 } from '../markdownFeatures.js';
 import { analyzeDocument, getStatistics } from '../statistics.js';
-import { findMinimalChange } from '../textChange.js';
+import { findMinimalChange, rebaseLocalChange } from '../textChange.js';
 import { enMessages, formatMessage } from '../locales/core.js';
 import type { MessageKey } from '../locales/core.js';
 import {
@@ -683,13 +683,41 @@ function onHostMessage(message: HostToEditorMessage): void {
         flushEdit();
         if (!pendingChanges && !inFlightTransaction) setSyncState('saved');
       } else if ('text' in message) {
-        if (inFlightTransaction || pendingChanges) setSyncState('conflict');
+        const hadLocalEdits = Boolean(inFlightTransaction || pendingChanges);
+        const localText = view.state.doc.toString();
+        const remoteText = normalizeDocumentText(message.text);
+        // Local input that was not yet acknowledged is rebased onto the
+        // authoritative text when the two edits do not overlap, instead of
+        // being discarded together with the stale local state.
+        const rebased = hadLocalEdits && localText !== remoteText
+          ? rebaseLocalChange(normalizeDocumentText(syncedText), localText, remoteText)
+          : undefined;
         syncedText = message.text;
         inFlightTransaction = undefined;
         inFlightChanges = undefined;
         pendingChanges = undefined;
         pendingBaseText = undefined;
         pendingLineSeparator = undefined;
+        if (rebased) {
+          lineSeparator = documentLineSeparator(message.text);
+          if (rebased.remote.from !== rebased.remote.to || rebased.remote.insert) {
+            view.dispatch({
+              changes: rebased.remote,
+              annotations: [externalUpdate.of(true), Transaction.addToHistory.of(false)],
+            });
+          }
+          if (rebased.local.from !== rebased.local.to || rebased.local.insert) {
+            pendingChanges = ChangeSet.of([rebased.local], remoteText.length);
+            pendingBaseText = remoteText;
+            pendingLineSeparator = lineSeparator;
+            setSyncState('pending');
+            scheduleEdit();
+          } else {
+            setSyncState('saved');
+          }
+          return;
+        }
+        if (hadLocalEdits && localText !== remoteText) setSyncState('conflict');
         replaceDocument(message.text);
         window.setTimeout(() => setSyncState('saved'), 1200);
       }

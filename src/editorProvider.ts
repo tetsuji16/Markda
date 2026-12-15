@@ -13,8 +13,14 @@ import { isPathInside, isRealPathInside, isRealPathOrNearestParentInside } from 
 interface EditorView {
   panel: vscode.WebviewPanel;
   document: vscode.TextDocument;
-  pendingTransactions: Set<string>;
   messageQueue: Promise<void>;
+}
+
+interface ApplyingTransaction {
+  view: EditorView;
+  transactionId: string;
+  baseVersion: number;
+  changes: readonly TextChange[];
 }
 
 export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vscode.Disposable {
@@ -22,6 +28,13 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
   private readonly views = new Set<EditorView>();
   private readonly disposables: vscode.Disposable[] = [];
   private activeView: EditorView | undefined;
+  /**
+   * Document edits from all webviews are applied one at a time. While one is
+   * being applied, this identifies the webview that owns the next document
+   * version, so only that webview receives a lightweight acknowledgement.
+   */
+  private applying: ApplyingTransaction | undefined;
+  private editQueue: Promise<unknown> = Promise.resolve();
   private themeMode: ReturnType<typeof getThemeMode>;
 
   constructor(
@@ -58,7 +71,7 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
       enableScripts: true,
       localResourceRoots: [this.context.extensionUri, this.context.globalStorageUri, vscode.Uri.joinPath(document.uri, '..')],
     };
-    const view: EditorView = { panel, document, pendingTransactions: new Set(), messageQueue: Promise.resolve() };
+    const view: EditorView = { panel, document, messageQueue: Promise.resolve() };
     this.views.add(view);
     this.activeView = view;
     this.onDidActivateDocument?.(document.uri);
@@ -175,23 +188,41 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
   }
 
   private async applyEdit(view: EditorView, baseVersion: number, transactionId: string, changes: readonly TextChange[]): Promise<void> {
-    if (baseVersion !== view.document.version || !areValidTextChanges(changes, view.document.getText().length)) {
-      this.resync(view);
-      return;
-    }
-    const edit = new vscode.WorkspaceEdit();
-    for (const change of [...changes].sort((a, b) => b.from - a.from)) {
-      const range = new vscode.Range(view.document.positionAt(change.from), view.document.positionAt(change.to));
-      edit.replace(view.document.uri, range, change.insert);
-    }
-    view.pendingTransactions.add(transactionId);
-    if (!await vscode.workspace.applyEdit(edit)) {
-      view.pendingTransactions.delete(transactionId);
-      this.resync(view);
-    }
+    await this.exclusive(async () => {
+      if (baseVersion !== view.document.version || !areValidTextChanges(changes, view.document.getText().length)) {
+        this.resync(view);
+        return;
+      }
+      const edit = new vscode.WorkspaceEdit();
+      for (const change of [...changes].sort((a, b) => b.from - a.from)) {
+        const range = new vscode.Range(view.document.positionAt(change.from), view.document.positionAt(change.to));
+        edit.replace(view.document.uri, range, change.insert);
+      }
+      this.applying = { view, transactionId, baseVersion, changes };
+      try {
+        if (!await vscode.workspace.applyEdit(edit)) this.resync(view);
+      } finally {
+        this.applying = undefined;
+      }
+    });
+  }
+
+  /**
+   * Runs document mutations from every webview strictly one after another. A
+   * second view's base-version check therefore always sees the version that
+   * the previous edit produced, and change events can be attributed exactly.
+   */
+  private exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.editQueue.then(operation, operation);
+    this.editQueue = result.catch(() => undefined);
+    return result;
   }
 
   private async applyFinalSync(view: EditorView, uri: string, expectedText: string, text: string): Promise<void> {
+    await this.exclusive(() => this.applyFinalSyncNow(view, uri, expectedText, text));
+  }
+
+  private async applyFinalSyncNow(view: EditorView, uri: string, expectedText: string, text: string): Promise<void> {
     const documentText = view.document.getText();
     if (uri !== view.document.uri.toString() || text === documentText) return;
     // Only finish a local tail when all preceding queued local edits produced the
@@ -207,6 +238,10 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
   }
 
   private async saveDocument(view: EditorView, uri: string, expectedText: string, text: string): Promise<void> {
+    await this.exclusive(() => this.saveDocumentNow(view, uri, expectedText, text));
+  }
+
+  private async saveDocumentNow(view: EditorView, uri: string, expectedText: string, text: string): Promise<void> {
     if (uri !== view.document.uri.toString()) return;
     const documentText = view.document.getText();
     if (text !== documentText) {
@@ -239,35 +274,26 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
     // update can overwrite keystrokes queued behind an in-flight webview edit.
     if (event.contentChanges.length === 0) return;
     const documentUri = event.document.uri.toString();
+    // An edit applied for a webview produces exactly the next document version.
+    // Anything else (another view, another extension, an undo in a text
+    // editor) is external and every view must receive the authoritative text.
+    const owner = this.applying
+      && this.applying.view.document.uri.toString() === documentUri
+      && event.document.version === this.applying.baseVersion + 1
+      && sameTextChanges(this.applying.changes, event.contentChanges)
+      ? this.applying
+      : undefined;
+    if (owner) this.applying = undefined;
     let documentText: string | undefined;
     for (const view of this.views) {
       if (view.document.uri.toString() !== documentUri) continue;
-      const sourceTransactionId = event && (view.pendingTransactions.size > 0 ? this.matchPendingTransaction(view, event) : undefined);
-      if (sourceTransactionId) view.pendingTransactions.delete(sourceTransactionId);
       // The originating webview already owns the submitted text. A lightweight
       // acknowledgement avoids serializing and transferring the complete document
       // after every keystroke. Other views still receive the authoritative text.
-      this.post(view, sourceTransactionId
-        ? { type: 'documentChanged', version: event.document.version, sourceTransactionId }
+      this.post(view, owner?.view === view
+        ? { type: 'documentChanged', version: event.document.version, sourceTransactionId: owner.transactionId }
         : { type: 'documentChanged', version: event.document.version, text: documentText ??= event.document.getText() });
     }
-  }
-
-  /**
-   * Identifies which pending transaction (if any) produced `event`. When several
-   * webviews edit the same document at once, each acknowledgement must clear its own
-   * transaction id rather than the oldest one, otherwise edits from other views would
-   * be stranded and never confirmed. We correlate by document version: a transaction
-   * posted against `baseVersion` becomes authoritative at `baseVersion + 1`, so the
-   * transaction whose base matches the version just before this change is the owner.
-   */
-  private matchPendingTransaction(view: EditorView, event: vscode.TextDocumentChangeEvent): string | undefined {
-    const priorVersion = event.document.version - 1;
-    for (const transactionId of view.pendingTransactions) {
-      if (transactionId.startsWith(`${priorVersion}:`)) return transactionId;
-    }
-    // Fall back to the oldest pending transaction when a direct match is unavailable.
-    return view.pendingTransactions.values().next().value as string | undefined;
   }
 
   private async insertImage(view: EditorView, selection: SelectionAnchor): Promise<void> {
@@ -604,4 +630,25 @@ async function exists(uri: vscode.Uri): Promise<boolean> {
     if (error instanceof vscode.FileSystemError && error.code === 'FileNotFound') return false;
     throw error;
   }
+}
+
+/**
+ * Compares the changes a webview submitted with the changes VS Code reports.
+ * VS Code may normalize inserted line breaks to the document's EOL, so line
+ * breaks are compared logically.
+ */
+export function sameTextChanges(
+  expected: readonly TextChange[],
+  actual: readonly { rangeOffset: number; rangeLength: number; text: string }[],
+): boolean {
+  if (expected.length !== actual.length) return false;
+  const logical = (value: string) => value.replace(/\r\n?/gu, '\n');
+  const left = [...expected].sort((a, b) => a.from - b.from);
+  const right = [...actual].sort((a, b) => a.rangeOffset - b.rangeOffset);
+  return left.every((change, index) => {
+    const other = right[index]!;
+    return change.from === other.rangeOffset
+      && change.to - change.from === other.rangeLength
+      && logical(change.insert) === logical(other.text);
+  });
 }
