@@ -1,3 +1,4 @@
+import { frontMatterLineCount } from './frontMatter.js';
 import type { DocumentStatistics, Heading } from './protocol.js';
 
 const syntaxPattern = /(?:^|\s)(?:#{1,6}|[-+*>]|\d+\.)\s|[*_~`=[\](){}\\]|!\[/gm;
@@ -38,12 +39,17 @@ export function analyzeDocument(text: string): { statistics: DocumentStatistics;
   let lines = 0;
   let fence: { marker: '`' | '~'; length: number } | undefined;
   let previousLine: { text: string; from: number; to: number } | undefined;
+  // YAML front matter is metadata, not a heading: its closing `---` would
+  // otherwise turn the last YAML line into a setext heading in the outline.
+  const frontMatterEnd = frontMatterLineCount(text);
   while (lineStart <= text.length) {
     let lineEnd = lineStart;
     while (lineEnd < text.length && text[lineEnd] !== '\r' && text[lineEnd] !== '\n') lineEnd++;
     const line = text.slice(lineStart, lineEnd);
     const fenceMarker = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/u)?.[1];
-    if (fenceMarker) {
+    if (lines < frontMatterEnd) {
+      previousLine = undefined;
+    } else if (fenceMarker) {
       const marker = fenceMarker[0] as '`' | '~';
       if (!fence) fence = { marker, length: fenceMarker.length };
       else if (fence.marker === marker && fenceMarker.length >= fence.length

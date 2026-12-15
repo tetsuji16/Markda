@@ -59,4 +59,15 @@ describe('Math delimiters', () => {
     expect(output).toContain('markda-math-block');
     expect(output.match(/markda-math-block/gu)?.length).toBe(1);
   });
+
+  it('keeps YAML front matter out of rendered output and the export title', () => {
+    const source = '---\ntitle: Notes\n# owner: me\n---\n\n```sh\n# install\n```\n\n# Real title\n';
+    const output = createMarkdownRenderer().render(source);
+    expect(output).not.toContain('<hr>');
+    expect(output).not.toContain('title: Notes');
+    expect(output).toContain('<h1 id="real-title">Real title</h1>');
+    expect(extractTitle(source, 'fallback')).toBe('Real title');
+    // A thematic break that opens the document without a closing line stays one.
+    expect(createMarkdownRenderer().render('---\ntext\n')).toBe('<hr>\n<p>text</p>\n');
+  });
 });

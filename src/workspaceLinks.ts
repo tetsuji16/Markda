@@ -1,7 +1,7 @@
 import path from 'node:path';
 import MarkdownIt from 'markdown-it';
 import { decodeHTML } from 'entities';
-import { parseDocumentLink } from './documentLink.js';
+import { encodeLinkPath, hasPercentEncodedText, parseDocumentLink } from './documentLink.js';
 
 export { localImageSources, namesMentioned } from './imageAudit.js';
 // Loaded on demand by the extension host so the parser stays out of activation.
@@ -218,10 +218,6 @@ function applyRename(value: string, renames: PathRename[], api: typeof path.posi
   return api.normalize(match.newPath.replace(/[\\/]$/u, '') + rest);
 }
 
-function encodePath(value: string): string {
-  return value.split('/').map((part, index) => (index === 0 && (part === '..' || /^[A-Za-z]:$/u.test(part))) ? part : encodeURIComponent(part)).join('/');
-}
-
 /** Rewrites relative links affected by file/folder renames, including a move of the source document. */
 export function renameLinkEdits(text: string, sourcePath: string, renames: PathRename[], options: RenameOptions = {}): LinkEdit[] {
   const caseInsensitive = options.caseInsensitive ?? defaultCaseInsensitive;
@@ -246,7 +242,9 @@ export function renameLinkEdits(text: string, sourcePath: string, renames: PathR
     const relativeWithPrefix = pathPart.startsWith('./') && !replacement.startsWith('../') && replacement !== '.'
       ? `./${replacement}`
       : replacement;
-    const insert = `${encodePath(pathPart.startsWith('/') ? movedTarget.replace(/\\/gu, '/') : relativeWithPrefix)}${suffix}`;
+    // Keep the link's own spelling: names written as readable text stay
+    // readable, and links already written percent-encoded stay that way.
+    const insert = `${encodeLinkPath(pathPart.startsWith('/') ? movedTarget.replace(/\\/gu, '/') : relativeWithPrefix, hasPercentEncodedText(pathPart))}${suffix}`;
     // Preserve backslash escaping for destinations that used escaped punctuation.
     const escapedInsert = rawHref.includes('\\(') ? insert.replace(/\(/gu, '\\(').replace(/\)/gu, '\\)') : insert;
     if (escapedInsert === rawHref) continue;

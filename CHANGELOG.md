@@ -2,6 +2,29 @@
 
 All notable changes to Markda are documented in this file.
 
+## 0.1.47 - 2026-12-15
+
+- YAML front matter no longer shows up as a heading in the outline, and the
+  preview and HTML, PDF, and PNG exports no longer render it as a rule and a
+  heading. Heading commands can no longer rename or move front matter.
+- The export title comes from the first real `#` heading, not from a comment
+  inside a code block or front matter.
+- Links rewritten after a rename or move, and inserted or pasted images, keep
+  non-ASCII file names readable instead of percent-encoding them. Links that
+  were already percent-encoded stay that way.
+- Moving or copying an image changes only links to that exact file (for
+  example, moving `a.png` no longer changes `data.png`), and Copy changes
+  only the image you picked.
+- Images in folders above the document, such as `../images/x.png`, now show
+  in the editor.
+- The Files view picks up Markdown files created, deleted, or renamed outside
+  VS Code.
+- Pasted HTML keeps nested lists on their own lines and no longer produces
+  broken bold or italic markers around spaces.
+- Bullet, numbered, and task list commands replace an existing list marker
+  instead of adding a second one, keep indentation, and skip blank lines.
+- Clear formatting no longer joins paragraphs or breaks images.
+
 ## 0.1.46 - 2026-12-15
 
 - Saving a file that mixes line-ending styles no longer joins two lines when

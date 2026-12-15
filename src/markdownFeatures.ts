@@ -1,4 +1,8 @@
 import MarkdownIt from 'markdown-it';
+import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs';
+import { frontMatterLineCount } from './frontMatter.js';
+
+export { frontMatterLineCount };
 
 export interface HeadingAnchor {
   readonly level: number;
@@ -54,17 +58,28 @@ export function headingAnchors(markdown: string): readonly HeadingAnchor[] {
   return anchors;
 }
 
-/** Number of lines taken by YAML front matter at the very start, or 0. */
-export function frontMatterLineCount(markdown: string): number {
-  const lines = markdown.split(/\r\n|\r|\n/u);
-  if (lines[0]?.trim() !== '---') return 0;
-  for (let index = 1; index < lines.length; index++) {
-    if (/^(?:---|\.\.\.)\s*$/u.test(lines[index] ?? '')) return index + 1;
-  }
-  return 0;
+/**
+ * Keeps YAML front matter out of rendered output. Without this rule the parser
+ * reads it as a thematic break followed by a setext heading made of the YAML
+ * lines, so previews and exports showed the metadata as a large heading.
+ */
+function frontMatterRule(state: StateBlock, startLine: number, _endLine: number, silent: boolean): boolean {
+  if (startLine !== 0 || state.parentType !== 'root' || state.bMarks[0] !== 0) return false;
+  const lineCount = frontMatterLineCount(state.src);
+  if (!lineCount) return false;
+  if (silent) return true;
+  const token = state.push('markda_front_matter', '', 0);
+  token.block = true;
+  token.hidden = true;
+  token.map = [0, lineCount];
+  token.content = state.getLines(1, lineCount - 1, 0, true);
+  state.line = lineCount;
+  return true;
 }
 
 export function installDocumentFeatures(renderer: MarkdownIt): void {
+  renderer.block.ruler.before('table', 'markda_front_matter', frontMatterRule);
+  renderer.renderer.rules.markda_front_matter = () => '';
   renderer.core.ruler.after('inline', 'markda-document-features', (state) => {
     const headingCounts = new Map<string, number>();
     const headings: HeadingAnchor[] = [];

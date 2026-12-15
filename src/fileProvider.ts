@@ -9,8 +9,11 @@ export class FileProvider implements vscode.TreeDataProvider<Node>, vscode.Dispo
   readonly onDidChangeTreeData = this.changeEmitter.event;
 
   dispose(): void {
+    clearTimeout(this.externalTimer);
     this.changeEmitter.dispose();
   }
+  private externalTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly externalChanges = new Map<string, vscode.Uri>();
   private files: readonly vscode.Uri[] = [];
   private roots: Node[] = [];
   private contentRoots: Node[] = [];
@@ -60,6 +63,38 @@ export class FileProvider implements vscode.TreeDataProvider<Node>, vscode.Dispo
     this.rebuild();
   }
 
+  /**
+   * Records a file that was created or deleted outside VS Code's own file
+   * operations, such as by git, a terminal, or another program. Changes are
+   * batched and each file is checked on disk, so a save that briefly replaces
+   * a file does not drop it from the list or from the pinned files.
+   */
+  externalChange(uri: vscode.Uri): void {
+    if (!isMarkdownUri(uri) || isExcludedPath(uri.fsPath)) return;
+    this.externalChanges.set(uri.toString(), uri);
+    clearTimeout(this.externalTimer);
+    this.externalTimer = setTimeout(() => void this.flushExternalChanges(), 300);
+  }
+
+  private async flushExternalChanges(): Promise<void> {
+    const uris = [...this.externalChanges.values()];
+    this.externalChanges.clear();
+    const created: vscode.Uri[] = [];
+    const deleted: vscode.Uri[] = [];
+    await Promise.all(uris.map(async (uri) => {
+      try {
+        const stat = await vscode.workspace.fs.stat(uri);
+        if (stat.type & vscode.FileType.File) created.push(uri);
+      } catch (error) {
+        // Only a file that is really gone leaves the list; a stat that fails
+        // for another reason says nothing about whether it still exists.
+        if ((error as { code?: unknown } | undefined)?.code === 'FileNotFound') deleted.push(uri);
+      }
+    }));
+    if (created.length) this.addFiles(created);
+    if (deleted.length) this.deleteFiles(deleted);
+  }
+
   renameFiles(files: readonly { oldUri: vscode.Uri; newUri: vscode.Uri }[]): void {
     if (!this.hasFetched) this.pendingFileChanges.push({ kind: 'rename', files });
     const next = new Map<string, vscode.Uri>();
@@ -74,6 +109,11 @@ export class FileProvider implements vscode.TreeDataProvider<Node>, vscode.Dispo
       if (isMarkdownUri(replacement)) next.set(replacement.toString(), replacement);
     }
     this.files = sortUris(next.values());
+    // A file renamed from another extension to a Markdown one (`notes.txt.bak`
+    // to `notes.md`) was not listed before, so nothing above adds it.
+    for (const file of files) {
+      if (isMarkdownUri(file.newUri) && !next.has(file.newUri.toString())) this.externalChange(file.newUri);
+    }
     this.pinned = this.pinned.map((uri) => {
       const rename = files.find((file) => isSameOrDescendant(file.oldUri.fsPath, uri.fsPath));
       return rename ? vscode.Uri.file(path.join(rename.newUri.fsPath, path.relative(rename.oldUri.fsPath, uri.fsPath))) : uri;
@@ -235,6 +275,10 @@ function sortNodes(folder: FolderItem): void {
 
 function sortUris(uris: Iterable<vscode.Uri>): vscode.Uri[] {
   return [...uris].sort((a, b) => a.fsPath.localeCompare(b.fsPath));
+}
+
+function isExcludedPath(fsPath: string): boolean {
+  return fsPath.split(/[\\/]/u).some((segment) => segment === 'node_modules' || segment === '.git');
 }
 
 function isMarkdownUri(uri: vscode.Uri): boolean {

@@ -63,6 +63,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerTreeDataProvider('markda.outline', outline),
     vscode.window.registerTreeDataProvider('markda.files', files),
     vscode.workspace.onDidCreateFiles((event) => files.addFiles(event.files)),
+    // VS Code reports only its own file operations above. Files that git, a
+    // terminal, or another program creates or deletes reach the list here.
+    ...watchMarkdownFiles(files),
     vscode.workspace.onDidDeleteFiles((event) => { files.deleteFiles(event.files); links.invalidate(); if (backlinks.visible) void links.refreshBacklinks(editor.getActiveDocument()).catch(reportLinkError); }),
     vscode.workspace.onDidRenameFiles((event) => { files.renameFiles(event.files); links.invalidate(); if (backlinks.visible) void links.refreshBacklinks(editor.getActiveDocument()).catch(reportLinkError); }),
     register('markda.open', async (uri?: vscode.Uri) => openWithMarkda(uri)),
@@ -526,4 +529,14 @@ async function createFromTemplate(): Promise<void> {
   const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   const document = await vscode.workspace.openTextDocument({ language: 'markdown', content: renderTemplate(selected.template.body, { title: title.trim(), date }) });
   await openWithMarkda(document.uri);
+}
+
+function watchMarkdownFiles(files: FileProvider): vscode.Disposable[] {
+  if (typeof vscode.workspace.createFileSystemWatcher !== 'function') return [];
+  const watcher = vscode.workspace.createFileSystemWatcher('**/*.{md,markdown,mdown,mkd,mkdn,mdwn,txt}', false, true, false);
+  return [
+    watcher,
+    watcher.onDidCreate((uri) => files.externalChange(uri)),
+    watcher.onDidDelete((uri) => files.externalChange(uri)),
+  ];
 }
