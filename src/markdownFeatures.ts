@@ -1,4 +1,4 @@
-import type MarkdownIt from 'markdown-it';
+import MarkdownIt from 'markdown-it';
 
 export interface HeadingAnchor {
   readonly level: number;
@@ -23,60 +23,57 @@ export function slugifyHeading(value: string): string {
     .replace(/^-|-$/gu, '') || 'section';
 }
 
+let anchorParser: MarkdownIt | undefined;
+
+/**
+ * Lists the headings that get anchors, numbered exactly like the renderer's
+ * ids: from the parsed document, so headings in block quotes and lists count
+ * and fenced or indented code never does. YAML front matter is skipped.
+ */
 export function headingAnchors(markdown: string): readonly HeadingAnchor[] {
+  // Block structure is all that decides which lines are headings; skipping the
+  // inline pass keeps this fast enough to run on every edit for folding.
+  anchorParser ??= new MarkdownIt({ html: true }).disable(['inline', 'linkify', 'replacements', 'smartquotes', 'text_join'], true);
+  const lineStarts = [0];
+  for (const match of markdown.matchAll(/\r\n|\r|\n/gu)) lineStarts.push((match.index ?? 0) + match[0].length);
+  // markdown-it treats a lone \r as a line break too, so line numbers agree.
+  const frontMatterEnd = frontMatterLineCount(markdown);
+  const tokens = anchorParser.parse(markdown, {});
   const anchors: HeadingAnchor[] = [];
   const counts = new Map<string, number>();
-  const lines = markdown.match(/[^\r\n]*(?:\r\n|\r|\n|$)/gu)?.filter(Boolean) ?? [];
-  const lineTexts = lines.map((line) => line.replace(/[\r\n]+$/u, ''));
-  let offset = 0;
-  let fence: { marker: string; length: number } | undefined;
-  let frontMatter = lines[0]?.trim() === '---';
-  for (let index = 0; index < lines.length; index++) {
-    const line = lineTexts[index] ?? '';
-    const advance = lines[index]?.length ?? 0;
-    if (frontMatter) {
-      if (index > 0 && /^(?:---|\.\.\.)\s*$/u.test(line)) frontMatter = false;
-      offset += advance;
-      continue;
-    }
-    const fenceMatch = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      if (!fence && !(marker[0] === '`' && fenceMatch[2]?.includes('`'))) {
-        fence = { marker: marker[0]!, length: marker.length };
-      } else if (fence && marker[0] === fence.marker && marker.length >= fence.length
-        && /^[ \t]*$/u.test(fenceMatch[2] ?? '')) fence = undefined;
-      offset += advance;
-      continue;
-    }
-    if (fence) {
-      offset += advance;
-      continue;
-    }
-    const atx = line.match(/^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/u);
-    const setext = index + 1 < lines.length && line.trim()
-      ? (lineTexts[index + 1] ?? '').match(/^\s{0,3}(=+|-+)\s*$/u)
-      : undefined;
-    const text = atx?.[2] ?? (setext ? line.trim() : undefined);
-    if (text) {
-      const level = atx ? atx[1]!.length : setext![1]!.startsWith('=') ? 1 : 2;
-      const base = slugifyHeading(stripInlineMarkdown(text));
-      const occurrence = counts.get(base) ?? 0;
-      counts.set(base, occurrence + 1);
-      anchors.push({ level, text: stripInlineMarkdown(text), slug: occurrence ? `${base}-${occurrence}` : base, from: offset });
-    }
-    offset += advance;
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]!;
+    if (token.type !== 'heading_open' || !token.map || token.map[0] < frontMatterEnd) continue;
+    const inline = tokens[index + 1];
+    const text = inline?.type === 'inline' ? stripInlineMarkdown(inline.content) : '';
+    const base = slugifyHeading(text);
+    const occurrence = counts.get(base) ?? 0;
+    counts.set(base, occurrence + 1);
+    anchors.push({ level: Number(token.tag.slice(1)) || 1, text, slug: occurrence ? `${base}-${occurrence}` : base, from: lineStarts[token.map[0]] ?? 0 });
   }
   return anchors;
+}
+
+/** Number of lines taken by YAML front matter at the very start, or 0. */
+export function frontMatterLineCount(markdown: string): number {
+  const lines = markdown.split(/\r\n|\r|\n/u);
+  if (lines[0]?.trim() !== '---') return 0;
+  for (let index = 1; index < lines.length; index++) {
+    if (/^(?:---|\.\.\.)\s*$/u.test(lines[index] ?? '')) return index + 1;
+  }
+  return 0;
 }
 
 export function installDocumentFeatures(renderer: MarkdownIt): void {
   renderer.core.ruler.after('inline', 'markda-document-features', (state) => {
     const headingCounts = new Map<string, number>();
     const headings: HeadingAnchor[] = [];
+    const frontMatterEnd = frontMatterLineCount(state.src);
     for (let index = 0; index < state.tokens.length; index++) {
       const token = state.tokens[index];
       if (token?.type !== 'heading_open') continue;
+      // Front matter is metadata; keep it out of anchors and the table of contents.
+      if (token.map && token.map[0] < frontMatterEnd) continue;
       const inline = state.tokens[index + 1];
       const text = inline?.type === 'inline' ? stripInlineMarkdown(inline.content) : '';
       const base = slugifyHeading(text);

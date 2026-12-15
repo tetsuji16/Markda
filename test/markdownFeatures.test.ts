@@ -21,6 +21,16 @@ describe('Typora-compatible document features', () => {
     }
   });
 
+  it('numbers headings in quotes and lists like the renderer does', async () => {
+    const { createMarkdownRenderer } = await import('../src/markdown.js');
+    const markdown = ['---', 'title: Meta', '---', '# Topic', '', '> # Topic', '', '   # Topic', '', '    # code', '', '# Topic', '', '- # Topic'].join('\n');
+    const anchors = headingAnchors(markdown);
+    expect(anchors.map(({ slug }) => slug)).toEqual(['topic', 'topic-1', 'topic-2', 'topic-3', 'topic-4']);
+    const html = createMarkdownRenderer({ html: true }).render(markdown);
+    expect([...html.matchAll(/<h\d id="([^"]+)"/gu)].map((match) => match[1])).toEqual(['topic', 'topic-1', 'topic-2', 'topic-3', 'topic-4']);
+    expect(anchors.map(({ from }) => markdown.slice(from).split('\n', 1)[0])).toEqual(['# Topic', '> # Topic', '   # Topic', '# Topic', '- # Topic']);
+  });
+
   it('keeps headings inside longer fences out of navigation', () => {
     const markdown = ['````js', '```', '# Hidden', '```` trailing', '# Also hidden', '````', '# Visible'].join('\n');
     expect(headingAnchors(markdown).map(({ text }) => text)).toEqual(['Visible']);

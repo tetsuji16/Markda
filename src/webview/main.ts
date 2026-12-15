@@ -2081,6 +2081,7 @@ function renderPreview(): void {
   const environment = {};
   const tokens = renderer.parse(prepareMarkdownForPreview(source), environment);
   const taskOffsets = tagTaskMarkers(tokens, source, 'data-markda-task');
+  tagHeadingLines(tokens);
   const rendered = renderer.renderer.render(tokens, renderer.options, environment);
   preview.innerHTML = DOMPurify.sanitize(rendered, {
     USE_PROFILES: { html: true, svg: true },
@@ -2096,14 +2097,26 @@ function renderPreview(): void {
   void renderMermaidBlocks(renderVersion);
 }
 
+/** Marks each rendered heading with its source line so a click lands on that exact heading. */
+function tagHeadingLines(tokens: ReturnType<MarkdownIt['parse']>): void {
+  for (const token of tokens) {
+    if (token.type === 'heading_open' && token.map) token.attrSet('data-markda-line', String(token.map[0]));
+  }
+}
+
 function wirePreviewNavigation(): void {
-  const headings = extractHeadings(view.state.doc.toString());
-  preview.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6').forEach((element, index) => {
-    const heading = headings[index];
-    if (!heading) return;
+  preview.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6').forEach((element) => {
+    const line = Number(element.dataset['markdaLine'] ?? Number.NaN);
+    element.removeAttribute('data-markda-line');
+    if (!Number.isInteger(line) || line < 0 || line >= view.state.doc.lines) return;
     element.tabIndex = 0;
     element.title = t('editSection');
-    const focus = () => { view.dispatch({ selection: EditorSelection.cursor(heading.from), effects: EditorView.scrollIntoView(heading.from, { y: 'center' }) }); view.focus(); };
+    const focus = () => {
+      // Resolve the line when clicked, in case the document changed since rendering.
+      const from = view.state.doc.line(Math.min(line + 1, view.state.doc.lines)).from;
+      view.dispatch({ selection: EditorSelection.cursor(from), effects: EditorView.scrollIntoView(from, { y: 'center' }) });
+      view.focus();
+    };
     element.addEventListener('click', focus);
     element.setAttribute('role', 'button');
     element.setAttribute('aria-label', `${element.textContent ?? ''}. ${t('editHere')}`);
