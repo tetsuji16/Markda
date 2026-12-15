@@ -101,6 +101,7 @@
   "markda: The document changed while saving. Review the latest contents and save again.": "markda : le document a été modifié lors de l'enregistrement. Consultez le dernier contenu et enregistrez à nouveau.",
   "markda: The document could not be saved.": "markda : le document n'a pas pu être enregistré.",
   "markda: The document is taller than {0}px, so the exported image only shows the beginning. Use PDF export for the full document.": "markda : Le document dépasse {0} px de haut ; l’image exportée n’en montre que le début. Utilisez l’export PDF pour le document complet.",
+  "markda: The heading changed. Try again from the updated outline.": "markda : le titre a changé. Réessayez depuis le plan mis à jour.",
   "markda: The image path is invalid.": "markda : le chemin de l'image n'est pas valide.",
   "markda: The selected destination already exists.": "markda : Le chemin de destination sélectionné existe déjà.",
   "markda: This document has no previous export.": "markda : Ce document n’a aucune exportation précédente.",

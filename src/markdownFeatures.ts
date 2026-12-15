@@ -53,7 +53,7 @@ export function headingAnchors(markdown: string): readonly HeadingAnchor[] {
       offset += advance;
       continue;
     }
-    const atx = line.match(/^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u);
+    const atx = line.match(/^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/u);
     const setext = index + 1 < lines.length && line.trim()
       ? (lineTexts[index + 1] ?? '').match(/^\s{0,3}(=+|-+)\s*$/u)
       : undefined;

@@ -101,6 +101,7 @@
   "markda: The document changed while saving. Review the latest contents and save again.": "markda：保存时文档已更改。查看最新内容并再次保存。",
   "markda: The document could not be saved.": "markda: 无法保存文档。",
   "markda: The document is taller than {0}px, so the exported image only shows the beginning. Use PDF export for the full document.": "markda: 文档高度超过 {0}px，导出的图片仅包含开头部分。如需完整文档，请使用 PDF 导出。",
+  "markda: The heading changed. Try again from the updated outline.": "markda：标题已更改。请从更新后的大纲中重试。",
   "markda: The image path is invalid.": "markda：图像路径无效。",
   "markda: The selected destination already exists.": "markda：所选保存路径已存在。",
   "markda: This document has no previous export.": "markda: 此文档没有上次导出。",

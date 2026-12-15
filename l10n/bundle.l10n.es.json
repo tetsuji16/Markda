@@ -101,6 +101,7 @@
   "markda: The document changed while saving. Review the latest contents and save again.": "markda: El documento cambió al guardarlo. Revise los contenidos más recientes y guárdelos nuevamente.",
   "markda: The document could not be saved.": "markda: No se pudo guardar el documento.",
   "markda: The document is taller than {0}px, so the exported image only shows the beginning. Use PDF export for the full document.": "markda: El documento mide más de {0} px, por lo que la imagen exportada solo muestra el principio. Usa la exportación a PDF para el documento completo.",
+  "markda: The heading changed. Try again from the updated outline.": "markda: El encabezado ha cambiado. Vuelve a intentarlo desde el esquema actualizado.",
   "markda: The image path is invalid.": "markda: La ruta de la imagen no es válida.",
   "markda: The selected destination already exists.": "markda: La ruta de destino seleccionada ya existe.",
   "markda: This document has no previous export.": "markda: Este documento no tiene una exportación anterior.",

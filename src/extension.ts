@@ -13,7 +13,8 @@ import { changeEncoding } from './encoding.js';
 import { FileProvider } from './fileProvider.js';
 import { OutlineProvider } from './outlineProvider.js';
 import type { Heading } from './protocol.js';
-import { getStatistics } from './statistics.js';
+import { analyzeDocument, getStatistics } from './statistics.js';
+import { headingEdit, locateHeading, moveHeadingSectionEdit, type HeadingOperation } from './headingEdits.js';
 import { LinkService } from './linkService.js';
 import { getDocumentTemplates, renderTemplate } from './templates.js';
 
@@ -83,9 +84,9 @@ export function activate(context: vscode.ExtensionContext): void {
     register('markda.showFiles', () => vscode.commands.executeCommand('markda.files.focus')),
     register('markda.filterOutline', async () => outline.setFilter(await vscode.window.showInputBox({ prompt: vscode.l10n.t('Filter headings'), placeHolder: vscode.l10n.t('Heading text') }) ?? '')),
     register('markda.clearOutlineFilter', () => outline.setFilter('')),
-    register('markda.renameHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), itemHeading(item), 'rename')),
-    register('markda.promoteHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), itemHeading(item), 'promote')),
-    register('markda.demoteHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), itemHeading(item), 'demote')),
+    register('markda.renameHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), outline.getHeadings(), itemHeading(item), 'rename')),
+    register('markda.promoteHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), outline.getHeadings(), itemHeading(item), 'promote')),
+    register('markda.demoteHeading', (item: { heading?: Heading } | Heading) => editHeading(editor.getActiveDocument(), outline.getHeadings(), itemHeading(item), 'demote')),
     register('markda.moveHeadingUp', (item: { heading?: Heading } | Heading) => moveHeadingSection(editor.getActiveDocument(), outline.getHeadings(), itemHeading(item), -1)),
     register('markda.moveHeadingDown', (item: { heading?: Heading } | Heading) => moveHeadingSection(editor.getActiveDocument(), outline.getHeadings(), itemHeading(item), 1)),
     register('markda.searchWorkspace', () => vscode.commands.executeCommand('workbench.action.findInFiles')),
@@ -356,64 +357,56 @@ async function auditDocumentImages(document?: vscode.TextDocument): Promise<void
 
 async function editHeading(
   document: vscode.TextDocument | undefined,
-  heading: Heading | undefined,
-  operation: 'rename' | 'promote' | 'demote',
+  snapshot: readonly Heading[],
+  target: Heading | undefined,
+  operation: HeadingOperation,
 ): Promise<void> {
-  if (!document || !heading) return;
-  const line = document.lineAt(document.positionAt(heading.from).line);
-  const atx = line.text.match(/^(\s{0,3})(#{1,6})(\s+)(.*?)(\s+#*\s*)$/u);
-  const level = atx?.[2]?.length ?? heading.level;
-  let replacement = line.text;
-  if (operation === 'rename') {
-    const value = await vscode.window.showInputBox({ prompt: vscode.l10n.t('Rename heading'), value: heading.text });
-    if (value === undefined || !value.trim()) return;
-    replacement = atx
-      ? `${atx[1]}${atx[2]}${atx[3]}${value.trim()}${atx[5]}`
-      : value.trim();
-  } else {
-    const next = operation === 'promote' ? Math.max(1, level - 1) : Math.min(6, level + 1);
-    if (next === level) return;
-    replacement = atx
-      ? `${atx[1]}${'#'.repeat(next)}${atx[3]}${atx[4]}${atx[5]}`
-      : `${'#'.repeat(next)} ${line.text}`;
+  if (!document || !target) return;
+  const version = document.version;
+  const heading = locateHeading(analyzeDocument(document.getText()).headings, snapshot, target);
+  if (!heading) {
+    void vscode.window.showWarningMessage(vscode.l10n.t('markda: The heading changed. Try again from the updated outline.'));
+    return;
   }
+  let value: string | undefined;
+  if (operation === 'rename') {
+    value = await vscode.window.showInputBox({ prompt: vscode.l10n.t('Rename heading'), value: heading.text });
+    if (value === undefined || !value.trim()) return;
+  }
+  // The input box is asynchronous; re-resolve the heading if the document
+  // changed meanwhile so the edit never lands on a different line.
+  const current = document.version === version
+    ? heading
+    : locateHeading(analyzeDocument(document.getText()).headings, snapshot, target);
+  if (!current) return;
+  const text = document.getText();
+  const change = headingEdit(text, current, operation, value);
+  if (!change) return;
   const edit = new vscode.WorkspaceEdit();
-  edit.replace(document.uri, line.range, replacement);
+  edit.replace(document.uri, new vscode.Range(document.positionAt(change.from), document.positionAt(change.to)), change.insert);
   await vscode.workspace.applyEdit(edit);
 }
 
 async function moveHeadingSection(
   document: vscode.TextDocument | undefined,
-  headings: readonly Heading[],
-  heading: Heading | undefined,
+  snapshot: readonly Heading[],
+  target: Heading | undefined,
   direction: -1 | 1,
 ): Promise<void> {
-  if (!document || !heading) return;
-  const index = headings.findIndex((candidate) => candidate.from === heading.from);
-  if (index < 0) return;
-  const endIndex = headings.findIndex((candidate, candidateIndex) => candidateIndex > index && candidate.level <= heading.level);
-  const sectionTo = endIndex < 0 ? document.getText().length : headings[endIndex]!.from;
-  if (direction < 0) {
-    let sibling = index - 1;
-    while (sibling >= 0 && headings[sibling]!.level > heading.level) sibling--;
-    if (sibling < 0 || headings[sibling]!.level !== heading.level) return;
-    const previous = headings[sibling]!;
-    const previousFrom = previous.from;
-    const previousText = document.getText().slice(previousFrom, heading.from);
-    const currentText = document.getText().slice(heading.from, sectionTo);
-    const edit = new vscode.WorkspaceEdit();
-    edit.replace(document.uri, new vscode.Range(document.positionAt(previousFrom), document.positionAt(sectionTo)), currentText + previousText);
-    await vscode.workspace.applyEdit(edit);
+  if (!document || !target) return;
+  const text = document.getText();
+  // Outline offsets arrive asynchronously from the webview and count line
+  // breaks as one character. Always recompute the sections from the document.
+  const headings = analyzeDocument(text).headings;
+  const heading = locateHeading(headings, snapshot, target);
+  if (!heading) {
+    void vscode.window.showWarningMessage(vscode.l10n.t('markda: The heading changed. Try again from the updated outline.'));
     return;
   }
-  const nextIndex = endIndex;
-  if (nextIndex < 0 || !headings[nextIndex] || headings[nextIndex]!.level !== heading.level) return;
-  const followingEndIndex = headings.findIndex((candidate, candidateIndex) => candidateIndex > nextIndex && candidate.level <= heading.level);
-  const followingTo = followingEndIndex < 0 ? document.getText().length : headings[followingEndIndex]!.from;
-  const currentText = document.getText().slice(heading.from, sectionTo);
-  const nextText = document.getText().slice(sectionTo, followingTo);
+  const change = moveHeadingSectionEdit(text, headings, headings.indexOf(heading), direction);
+  if (!change) return;
   const edit = new vscode.WorkspaceEdit();
-  edit.replace(document.uri, new vscode.Range(document.positionAt(heading.from), document.positionAt(followingTo)), nextText + currentText);
+  edit.replace(document.uri, new vscode.Range(document.positionAt(change.from), document.positionAt(change.to)), change.insert);
   await vscode.workspace.applyEdit(edit);
 }
 

@@ -50,7 +50,7 @@ export function analyzeDocument(text: string): { statistics: DocumentStatistics;
         && /^[ \t]*(?:`+|~+)[ \t]*$/u.test(line)) fence = undefined;
       previousLine = undefined;
     } else if (!fence) {
-      const heading = line.match(/^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/u);
+      const heading = line.match(/^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/u);
       if (heading) headings.push({
         level: heading[1]?.length ?? 1,
         text: heading[2] ?? '',

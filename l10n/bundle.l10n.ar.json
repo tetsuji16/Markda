@@ -101,6 +101,7 @@
   "markda: The document changed while saving. Review the latest contents and save again.": "markda: تم تغيير المستند أثناء الحفظ. قم بمراجعة أحدث المحتويات وحفظها مرة أخرى.",
   "markda: The document could not be saved.": "markda: لا يمكن حفظ المستند.",
   "markda: The document is taller than {0}px, so the exported image only shows the beginning. Use PDF export for the full document.": "markda: المستند أطول من {0} بكسل، لذا تعرض الصورة المصدّرة بدايته فقط. استخدم التصدير إلى PDF للحصول على المستند كاملاً.",
+  "markda: The heading changed. Try again from the updated outline.": "markda: تغيّر العنوان. حاول مرة أخرى من المخطط المحدَّث.",
   "markda: The image path is invalid.": "markda: مسار الصورة غير صالح.",
   "markda: The selected destination already exists.": "markda: مسار الحفظ المحدد موجود بالفعل.",
   "markda: This document has no previous export.": "markda: لا يحتوي هذا المستند على تصدير سابق.",

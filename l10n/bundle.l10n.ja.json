@@ -101,6 +101,7 @@
   "markda: The document changed while saving. Review the latest contents and save again.": "markda: 保存中に文書が変更されました。最新の内容を確認してから、もう一度保存してください。",
   "markda: The document could not be saved.": "markda: 文書を保存できませんでした。",
   "markda: The document is taller than {0}px, so the exported image only shows the beginning. Use PDF export for the full document.": "markda: 文書が{0}pxより高いため、画像には冒頭部分しか出力されません。全文を出力するにはPDFをご利用ください。",
+  "markda: The heading changed. Try again from the updated outline.": "markda: 見出しが変更されました。更新されたアウトラインからもう一度お試しください。",
   "markda: The image path is invalid.": "markda: 画像パスが無効です。",
   "markda: The selected destination already exists.": "markda: 選択した保存先はすでに存在します。",
   "markda: This document has no previous export.": "markda: この文書には前回のエクスポートがありません。",

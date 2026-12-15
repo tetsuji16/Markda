@@ -101,6 +101,7 @@
   "markda: The document changed while saving. Review the latest contents and save again.": "markda: 저장하는 동안 문서가 변경되었습니다. 최신 내용을 검토하고 다시 저장하세요.",
   "markda: The document could not be saved.": "markda: 문서를 저장할 수 없습니다.",
   "markda: The document is taller than {0}px, so the exported image only shows the beginning. Use PDF export for the full document.": "markda: 문서 높이가 {0}px를 넘어 내보낸 이미지에는 앞부분만 포함됩니다. 전체 문서는 PDF로 내보내세요.",
+  "markda: The heading changed. Try again from the updated outline.": "markda: 제목이 변경되었습니다. 업데이트된 개요에서 다시 시도하세요.",
   "markda: The image path is invalid.": "markda: 이미지 경로가 잘못되었습니다.",
   "markda: The selected destination already exists.": "markda: 선택한 저장 경로가 이미 있습니다.",
   "markda: This document has no previous export.": "markda: 이 문서에는 이전 내보내기가 없습니다.",
