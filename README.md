@@ -137,6 +137,12 @@ Press `F5` in VS Code to open the Extension Development Host with `docs/DEMO.md`
 
 Bug reports and focused feature requests are welcome in [GitHub Issues](https://github.com/tetsuji16/Markda/issues).
 
+## More from the author / 作者のほかの公開物
+
+The author's other free tools and open-source software are collected at [御サーバー (o-server.main.jp)](https://o-server.main.jp/), including [Omola](https://o-server.main.jp/omola/) (a Modelica workbench on OpenModelica), [simpylink](https://o-server.main.jp/simpylink/) (a block-diagram simulator that generates Python), [avese](https://o-server.main.jp/avese/) (3D data plots), and [microProject](https://o-server.main.jp/micro-project/) (a Gantt-chart project planner).
+
+作者が無料で公開しているツールとオープンソースソフトは [御サーバー](https://o-server.main.jp/) にまとめています。
+
 ## License
 
 MIT
