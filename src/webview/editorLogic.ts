@@ -71,6 +71,68 @@ export function serializedDocumentOffset(
 }
 
 /**
+ * Maps offsets in the editor's text (always `\n` line breaks) to offsets in the
+ * host document's own text, which may mix `\r\n`, `\r` and `\n`. Each line
+ * break keeps its own length, so edits land in the right place even when a
+ * file's line endings are not uniform.
+ */
+export function createRawOffsetMapper(rawText: string): (logicalOffset: number) => number {
+  const breakStarts: number[] = [];
+  const extraBefore: number[] = [];
+  let extra = 0;
+  let logical = 0;
+  for (let index = 0; index < rawText.length; index++) {
+    const character = rawText[index];
+    if (character === '\r' || character === '\n') {
+      breakStarts.push(logical);
+      if (character === '\r' && rawText[index + 1] === '\n') {
+        index++;
+        extra++;
+      }
+      extraBefore.push(extra);
+    }
+    logical++;
+  }
+  const length = logical;
+  return (logicalOffset) => {
+    const safe = Math.max(0, Math.min(logicalOffset, length));
+    // Count the line breaks that end before this offset.
+    let low = 0;
+    let high = breakStarts.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (breakStarts[middle]! < safe) low = middle + 1;
+      else high = middle;
+    }
+    return safe + (low ? extraBefore[low - 1]! : 0);
+  };
+}
+
+/**
+ * Serializes the editor's text against the host's current text: only the part
+ * that differs is rewritten (with `separator` for new line breaks), so line
+ * endings elsewhere in a mixed file are kept as they are.
+ */
+export function serializeAgainst(rawText: string, editorText: string, separator: DocumentLineSeparator): string {
+  const normalized = normalizeDocumentText(rawText);
+  if (normalized === editorText) return rawText;
+  let from = 0;
+  const limit = Math.min(normalized.length, editorText.length);
+  while (from < limit && normalized.charCodeAt(from) === editorText.charCodeAt(from)) from++;
+  let end = normalized.length;
+  let editorEnd = editorText.length;
+  while (end > from && editorEnd > from && normalized.charCodeAt(end - 1) === editorText.charCodeAt(editorEnd - 1)) {
+    end--;
+    editorEnd--;
+  }
+  const toRaw = createRawOffsetMapper(rawText);
+  // A \r\n pair is one logical break; never split it at a boundary.
+  const rawFrom = toRaw(from);
+  const rawTo = toRaw(end);
+  return rawText.slice(0, rawFrom) + serializeDocumentText(editorText.slice(from, editorEnd), separator) + rawText.slice(rawTo);
+}
+
+/**
  * Recognizes document-history shortcuts used while focus is inside one of the
  * live preview's contenteditable widgets. IME composition owns its keystrokes,
  * and Alt-modified shortcuts are deliberately left to the platform.

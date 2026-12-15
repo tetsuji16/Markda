@@ -37,7 +37,7 @@ import {
 } from '../table.js';
 import {
   CompositionCommitGate, containsEmojiShortcode, documentLineSeparator, editablePlainText, historyShortcut, htmlFragmentToMarkdown, liveEnterEdit,
-  markdownPairDeletion, markdownPairEdit, normalizeDocumentText, serializedDocumentOffset, serializeDocumentText,
+  markdownPairDeletion, markdownPairEdit, normalizeDocumentText, serializedDocumentOffset, serializeDocumentText, serializeAgainst, createRawOffsetMapper,
   type DocumentLineSeparator, type TextEdit,
 } from './editorLogic.js';
 
@@ -822,7 +822,10 @@ function flushEdit(): void {
   if (inFlightTransaction || !pendingChanges || pendingBaseText === undefined || pendingLineSeparator === undefined) return;
   window.clearTimeout(sendTimer);
   sendTimer = undefined;
-  const changes = changeSetToTextChanges(pendingChanges, pendingBaseText, pendingLineSeparator);
+  // The pending edits start from the text the host has acknowledged. Mapping
+  // through that raw text keeps offsets right in files with mixed line endings.
+  const rawBase = normalizeDocumentText(syncedText) === pendingBaseText ? syncedText : undefined;
+  const changes = changeSetToTextChanges(pendingChanges, pendingBaseText, pendingLineSeparator, rawBase);
   pendingChanges = undefined;
   pendingBaseText = undefined;
   pendingLineSeparator = undefined;
@@ -837,13 +840,16 @@ function flushEdit(): void {
 }
 
 function changeSetToTextChanges(
-  changes: ChangeSet, baseText: string, separator: DocumentLineSeparator,
+  changes: ChangeSet, baseText: string, separator: DocumentLineSeparator, rawBase?: string,
 ): TextChange[] {
   const result: TextChange[] = [];
+  const toRaw = rawBase === undefined
+    ? (offset: number) => serializedDocumentOffset(baseText, offset, separator)
+    : createRawOffsetMapper(rawBase);
   changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
     result.push({
-      from: serializedDocumentOffset(baseText, fromA, separator),
-      to: serializedDocumentOffset(baseText, toA, separator),
+      from: toRaw(fromA),
+      to: toRaw(toA),
       insert: serializeDocumentText(inserted.toString(), separator),
     });
   });
@@ -873,7 +879,7 @@ function synchronizeBeforeSuspend(): void {
   flushActiveEditable();
   flushEdit();
   const expectedText = applyTextChanges(syncedText, inFlightChanges ?? []);
-  const text = serializeDocumentText(view.state.doc.toString(), lineSeparator);
+  const text = serializeAgainst(expectedText, view.state.doc.toString(), lineSeparator);
   if (text !== expectedText) {
     // The final snapshot subsumes the unsent tail. Clearing it prevents the tail
     // from being submitted a second time if this hidden webview becomes active.
@@ -888,7 +894,7 @@ function synchronizeAndSave(): void {
   flushActiveEditable();
   flushEdit();
   const expectedText = applyTextChanges(syncedText, inFlightChanges ?? []);
-  const text = serializeDocumentText(view.state.doc.toString(), lineSeparator);
+  const text = serializeAgainst(expectedText, view.state.doc.toString(), lineSeparator);
   // This snapshot includes any tail that could not be posted while another
   // transaction was in flight. The host processes messages serially, applies
   // that tail if its expected base still matches, and only then writes to disk.

@@ -185,3 +185,21 @@ describe('smart paste conversion', () => {
     }
   });
 });
+
+describe('mixed line endings', () => {
+  it('maps editor offsets onto each line break of the host text', async () => {
+    const { createRawOffsetMapper } = await import('../src/webview/editorLogic');
+    const raw = 'a\r\nb\nc\rd\r\ne';
+    const toRaw = createRawOffsetMapper(raw);
+    // editor text: a\nb\nc\nd\ne
+    expect([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(toRaw)).toEqual([0, 1, 3, 4, 5, 6, 7, 8, 10, 11]);
+  });
+
+  it('keeps untouched line endings when serializing a full snapshot', async () => {
+    const { serializeAgainst } = await import('../src/webview/editorLogic');
+    const raw = 'one\r\ntwo\nthree\r\nfour';
+    expect(serializeAgainst(raw, 'one\ntwo\nthree\nfour', '\r\n')).toBe(raw);
+    expect(serializeAgainst(raw, 'one\ntwo!\nthree\nfour', '\r\n')).toBe('one\r\ntwo!\nthree\r\nfour');
+    expect(serializeAgainst(raw, 'one\ntwo\nnew\nthree\nfour', '\r\n')).toBe('one\r\ntwo\nnew\r\nthree\r\nfour');
+  });
+});
