@@ -201,5 +201,20 @@ describe('mixed line endings', () => {
     expect(serializeAgainst(raw, 'one\ntwo\nthree\nfour', '\r\n')).toBe(raw);
     expect(serializeAgainst(raw, 'one\ntwo!\nthree\nfour', '\r\n')).toBe('one\r\ntwo!\nthree\r\nfour');
     expect(serializeAgainst(raw, 'one\ntwo\nnew\nthree\nfour', '\r\n')).toBe('one\r\ntwo\nnew\r\nthree\r\nfour');
+ 
+    // A lone \r followed by an inserted \n must not merge into one line break.
+    expect(serializeAgainst('a\ra\rb\n', 'a\n\n\nb\n', '\n')).toBe('a\n\n\nb\n');
+  });
+});
+
+describe('inline code from pasted HTML', () => {
+  it('keeps edge spaces and backticks literal and drops empty code', async () => {
+    const { inlineCode } = await import('../src/webview/editorLogic.js');
+    const MarkdownIt = (await import('markdown-it')).default;
+    const md = new MarkdownIt();
+    for (const code of [' x ', 'a`b', '`x`', ' x', '``']) {
+      expect(md.renderInline(inlineCode(code))).toBe(`<code>${code.replaceAll('`', '`')}</code>`);
+    }
+    expect(inlineCode('')).toBe('');
   });
 });

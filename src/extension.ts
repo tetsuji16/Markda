@@ -350,7 +350,9 @@ async function auditDocumentImages(document?: vscode.TextDocument): Promise<void
     const others = await otherDocumentTexts(document);
     if (others === undefined) unused = [];
     else {
-      const mentioned = namesMentioned(unused.map((uri) => path.basename(uri.fsPath)), others);
+      // The current document counts too: it can name an image in ways the
+      // parser does not report, such as srcset, a plain link or a CSS url().
+      const mentioned = namesMentioned(unused.map((uri) => path.basename(uri.fsPath)), [document.getText(), ...others]);
       unused = unused.filter((uri) => !mentioned.has(path.basename(uri.fsPath)));
     }
   }
