@@ -2,6 +2,17 @@
 
 All notable changes to Markda are documented in this file.
 
+## 0.1.46 - 2026-12-15
+
+- Saving a file that mixes line-ending styles no longer joins two lines when
+  an edit puts a new line next to an old carriage return.
+- The unused-image audit also keeps images that the current document names
+  outside image syntax, such as in `srcset`, plain links, or CSS `url()`.
+- Pasted HTML code with spaces at both ends keeps those spaces, and empty
+  code no longer becomes stray backticks.
+- GitHub Releases are now created automatically after a successful
+  Marketplace publish on `main`.
+
 ## 0.1.45 - 2026-12-15
 
 Editing and sync

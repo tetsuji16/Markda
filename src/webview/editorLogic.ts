@@ -129,7 +129,10 @@ export function serializeAgainst(rawText: string, editorText: string, separator:
   // A \r\n pair is one logical break; never split it at a boundary.
   const rawFrom = toRaw(from);
   const rawTo = toRaw(end);
-  return rawText.slice(0, rawFrom) + serializeDocumentText(editorText.slice(from, editorEnd), separator) + rawText.slice(rawTo);
+  const text = rawText.slice(0, rawFrom) + serializeDocumentText(editorText.slice(from, editorEnd), separator) + rawText.slice(rawTo);
+  // A lone \r next to an inserted \n (or the reverse) would join into one
+  // \r\n and drop a line. Fall back to uniform line endings in that case.
+  return normalizeDocumentText(text) === editorText ? text : serializeDocumentText(editorText, separator);
 }
 
 /**
@@ -307,9 +310,14 @@ function longestRun(text: string, character: string): number {
 }
 
 /** Wraps code in enough backticks that backticks inside it stay literal. */
-function inlineCode(code: string): string {
+export function inlineCode(code: string): string {
+  if (!code) return '';
   const fence = '`'.repeat(longestRun(code, '`') + 1);
-  const padding = code.startsWith('`') || code.endsWith('`') ? ' ' : '';
+  // CommonMark strips one space from each end when both ends have one, so add
+  // a space on each side to keep edge backticks and edge spaces literal.
+  const needsPadding = code.startsWith('`') || code.endsWith('`')
+    || (code.startsWith(' ') && code.endsWith(' ') && code.trim() !== '');
+  const padding = needsPadding ? ' ' : '';
   return `${fence}${padding}${code}${padding}${fence}`;
 }
 
