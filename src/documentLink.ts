@@ -45,3 +45,25 @@ export function parseDocumentLink(href: string): DocumentLinkTarget {
 export function isMarkdownDocumentPath(value: string): boolean {
   return /\.(?:md|markdown|mdown|mkd|mkdn|mdwn|txt)$/iu.test(value);
 }
+
+/**
+ * Writes a file path as a Markdown link destination. Only characters that
+ * would end or change the destination are percent-encoded (spaces and other
+ * white space, `%`, `#`, `?`, angle brackets, and control characters), so
+ * names in Japanese or any other script stay readable in the source. With
+ * `encodeAll`, every segment is fully percent-encoded instead, which keeps the
+ * style of a link that was already written that way.
+ */
+export function encodeLinkPath(value: string, encodeAll = false): string {
+  return value.split('/').map((segment, index) => {
+    if (index === 0 && (segment === '..' || segment === '.' || /^[A-Za-z]:$/u.test(segment))) return segment;
+    return encodeAll
+      ? encodeURIComponent(segment)
+      : segment.replace(/[\s%#?<>\u0000-\u001f\u007f]/gu, (character) => encodeURIComponent(character));
+  }).join('/');
+}
+
+/** Whether a link destination spells non-ASCII characters as percent-encoded UTF-8. */
+export function hasPercentEncodedText(value: string): boolean {
+  return /%[89A-Fa-f][0-9A-Fa-f]/u.test(value);
+}

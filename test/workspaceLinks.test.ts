@@ -80,4 +80,14 @@ describe('workspace Markdown links', () => {
     expect(renameLinkEdits(text, '/repo/source.md', [{ oldPath: '/repo/Old Name.md', newPath: '/repo/New Name.md' }], { caseInsensitive: false })
       .map(edit => edit.insert)).toEqual(['/repo/New%20Name.md']);
   });
+
+  it('keeps file names in Japanese and other scripts readable when it rewrites links', () => {
+    const text = '![](画像.png) [memo](./docs/メモ.md#見出し) [enc](%E7%94%BB%E5%83%8F.png) [sp](my%20file.md)\n';
+    const moved = renameLinkEdits(text, '/w/notes/doc.md', [{ oldPath: '/w/notes/doc.md', newPath: '/w/other/doc.md' }], { caseInsensitive: false });
+    expect(moved.map((edit) => edit.insert)).toEqual([
+      '../notes/画像.png', '../notes/docs/メモ.md#見出し', '../notes/%E7%94%BB%E5%83%8F.png', '../notes/my%20file.md',
+    ]);
+    const renamed = renameLinkEdits(text, '/w/notes/doc.md', [{ oldPath: '/w/notes/画像.png', newPath: '/w/notes/写真 1.png' }], { caseInsensitive: false });
+    expect(renamed.map((edit) => edit.insert)).toEqual(['写真%201.png', '%E5%86%99%E7%9C%9F%201.png']);
+  });
 });

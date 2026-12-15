@@ -36,7 +36,7 @@ import {
   findMarkdownTable, serializeMarkdownTable, tableCursor, type MarkdownTable, type TableAlignment,
 } from '../table.js';
 import {
-  CompositionCommitGate, containsEmojiShortcode, documentLineSeparator, editablePlainText, historyShortcut, htmlFragmentToMarkdown, liveEnterEdit,
+  CompositionCommitGate, containsEmojiShortcode, documentLineSeparator, editablePlainText, historyShortcut, htmlFragmentToMarkdown, imageDestinationRanges, liveEnterEdit, toggleListLines, clearMarkdownFormatting, type ListKind,
   markdownPairDeletion, markdownPairEdit, normalizeDocumentText, serializedDocumentOffset, serializeDocumentText, serializeAgainst, createRawOffsetMapper,
   type DocumentLineSeparator, type TextEdit,
 } from './editorLogic.js';
@@ -977,13 +977,13 @@ function runCommand(command: EditorCommand, payload?: unknown): void {
       setHeading(view, typeof payload === 'number' ? Math.max(0, Math.min(6, payload)) : 1);
       return;
     case 'toggleBulletList':
-      toggleLinePrefix('- ');
+      toggleList('bullet');
       return;
     case 'toggleOrderedList':
-      toggleOrderedList();
+      toggleList('ordered');
       return;
     case 'toggleTaskList':
-      toggleLinePrefix('- [ ] ');
+      toggleList('task');
       return;
     case 'toggleBlockquote':
       toggleBlockquote();
@@ -1174,34 +1174,34 @@ function updateImageSource(payload: unknown, remove: boolean): void {
     view.dispatch({ changes: { from: line.from, to, insert: '' } });
     return;
   }
-  if (!('newSource' in payload) || typeof payload.newSource !== 'string') return;
-  const documentText = view.state.doc.toString();
-  const changes: { from: number; to: number; insert: string }[] = [];
-  let from = 0;
-  while ((from = documentText.indexOf(payload.source, from)) >= 0) {
-    changes.push({ from, to: from + payload.source.length, insert: payload.newSource });
-    from += payload.source.length;
-  }
+  if (!('newSource' in payload) || typeof payload.newSource !== 'string' || !payload.source) return;
+  // A copied image changes only the image it was copied from; a moved file
+  // changes every reference to it. Either way, only a complete link
+  // destination is replaced, never the same text inside a longer file name
+  // such as `data.png` for `a.png`, or a mention of the name in prose.
+  const onlyThisImage = 'onlyThisImage' in payload && payload.onlyThisImage === true;
+  const scopeFrom = onlyThisImage ? line.from : 0;
+  const text = onlyThisImage ? line.text : view.state.doc.toString();
+  const changes = imageDestinationRanges(text, payload.source)
+    .map((range) => ({ from: scopeFrom + range.from, to: scopeFrom + range.to, insert: payload.newSource as string }));
   if (changes.length) view.dispatch({ changes });
 }
 
-function toggleLinePrefix(prefix: string): void {
+function toggleList(kind: ListKind): void {
   const selection = view.state.selection.main;
   const first = view.state.doc.lineAt(selection.from);
   const last = view.state.doc.lineAt(selection.to);
   const lines = Array.from({ length: last.number - first.number + 1 }, (_value, index) => view.state.doc.line(first.number + index));
-  const expression = prefix.includes('[ ]') ? /^\s*[-+*]\s+\[[ xX]\]\s+/u : /^\s*[-+*]\s+/u;
-  const remove = lines.every((line) => expression.test(line.text));
+  const next = toggleListLines(lines.map((line) => line.text), kind);
   view.dispatch({
-    changes: lines.map((line) => remove
-      ? { from: line.from, to: line.from + (line.text.match(expression)?.[0].length ?? 0), insert: '' }
-      : { from: line.from, insert: prefix }),
+    changes: lines.flatMap((line, index) => {
+      const insert = next[index] ?? line.text;
+      if (insert === line.text) return [];
+      const change = findMinimalChange(line.text, insert);
+      return [{ from: line.from + change.from, to: line.from + change.to, insert: change.insert }];
+    }),
   });
   view.focus();
-}
-
-function toggleOrderedList(): void {
-  toggleLinePrefixes(/^\s*\d+[.)]\s+/u, (index) => `${index + 1}. `);
 }
 
 function toggleBlockquote(): void {
@@ -1237,12 +1237,7 @@ function clearFormatting(editor: EditorView): boolean {
   const from = selection.empty ? line.from : selection.from;
   const to = selection.empty ? line.to : selection.to;
   const original = editor.state.sliceDoc(from, to);
-  const cleared = original
-    .replace(/^\s*(?:#{1,6}|>|[-+*]|\d+[.)])\s+/gmu, '')
-    .replace(/(\*\*|__|~~|==)(?=\S)(.+?\S)\1/gu, '$2')
-    .replace(/(?<!\*)\*(?=\S)(.+?\S)\*(?!\*)/gu, '$1')
-    .replace(/`([^`]+)`/gu, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/gu, '$1');
+  const cleared = clearMarkdownFormatting(original);
   if (cleared === original) return true;
   editor.dispatch({ changes: { from, to, insert: cleared }, selection: EditorSelection.range(from, from + cleared.length) });
   return true;
@@ -1313,9 +1308,9 @@ const quickInsertItems: readonly QuickInsertItem[] = [
     label: t('heading', index + 1), icon: 'symbol-key', keywords: `h${index + 1} heading`,
     action: () => setHeading(view, index + 1),
   })),
-  { label: t('bulletedList'), icon: 'list-unordered', keywords: 'list bullet', action: () => toggleLinePrefix('- ') },
-  { label: t('orderedList'), icon: 'list-ordered', keywords: 'list numbered', action: toggleOrderedList },
-  { label: t('taskList'), icon: 'checklist', keywords: 'todo checkbox', action: () => toggleLinePrefix('- [ ] ') },
+  { label: t('bulletedList'), icon: 'list-unordered', keywords: 'list bullet', action: () => toggleList('bullet') },
+  { label: t('orderedList'), icon: 'list-ordered', keywords: 'list numbered', action: () => toggleList('ordered') },
+  { label: t('taskList'), icon: 'checklist', keywords: 'todo checkbox', action: () => toggleList('task') },
   { label: t('blockquote'), icon: 'quote', keywords: 'quote', action: toggleBlockquote },
   { label: t('codeBlock'), icon: 'symbol-method', keywords: 'code fence', action: () => { wrapCodeBlock(view); } },
   { label: t('insertTable'), icon: 'table', keywords: 'table', action: () => tableDialog.showModal() },
@@ -1731,8 +1726,8 @@ function createMarkdaKeymap() {
       return true;
     } },
     { key: 'Mod-Shift-`', run: whenMarkdaShortcutsHavePriority((editor) => wrapSelection(editor, '`', '`')) },
-    { key: 'Mod-Shift-[', run: whenMarkdaShortcutsHavePriority(() => { toggleOrderedList(); return true; }) },
-    { key: 'Mod-Shift-]', run: whenMarkdaShortcutsHavePriority(() => { toggleLinePrefix('- '); return true; }) },
+    { key: 'Mod-Shift-[', run: whenMarkdaShortcutsHavePriority(() => { toggleList('ordered'); return true; }) },
+    { key: 'Mod-Shift-]', run: whenMarkdaShortcutsHavePriority(() => { toggleList('bullet'); return true; }) },
     { key: 'Mod-Shift-q', run: whenMarkdaShortcutsHavePriority(() => { toggleBlockquote(); return true; }) },
     { key: 'Mod-Shift-k', run: whenMarkdaShortcutsHavePriority((editor) => wrapCodeBlock(editor)) },
     { key: 'Alt-Shift-5', run: whenMarkdaShortcutsHavePriority((editor) => wrapSelection(editor, '~~', '~~')) },

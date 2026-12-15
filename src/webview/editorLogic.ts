@@ -272,10 +272,10 @@ function nodeToMarkdown(node: Node): string {
     case 'br': return '  \n';
     case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6':
       return `${'#'.repeat(Number(node.tagName[1]))} ${content.trim()}\n\n`;
-    case 'strong': case 'b': return `**${content}**`;
-    case 'em': case 'i': return `*${content}*`;
-    case 'del': case 's': case 'strike': return `~~${content}~~`;
-    case 'mark': return `==${content}==`;
+    case 'strong': case 'b': return emphasis('**', content);
+    case 'em': case 'i': return emphasis('*', content);
+    case 'del': case 's': case 'strike': return emphasis('~~', content);
+    case 'mark': return emphasis('==', content);
     case 'code': return node.parentElement?.tagName.toLowerCase() === 'pre' ? content : inlineCode(content);
     case 'pre': {
       const code = (node.textContent ?? '').replace(/\r\n?/gu, '\n').replace(/\n$/u, '');
@@ -297,6 +297,18 @@ function nodeToMarkdown(node: Node): string {
     case 'li': return content;
     default: return content;
   }
+}
+
+/**
+ * Markdown emphasis cannot start or end with white space (`**bold **text`
+ * stays literal), so edge spaces copied from a web page or word processor go
+ * outside the markers, and empty formatting is dropped.
+ */
+function emphasis(marker: string, content: string): string {
+  const leading = /^\s*/u.exec(content)?.[0] ?? '';
+  const trailing = /\s*$/u.exec(content.slice(leading.length))?.[0] ?? '';
+  const inner = content.slice(leading.length, content.length - trailing.length);
+  return inner ? `${leading}${marker}${inner}${marker}${trailing}` : content;
 }
 
 function longestRun(text: string, character: string): number {
@@ -328,9 +340,17 @@ function linkDestination(href: string): string {
 
 function listToMarkdown(list: HTMLElement, ordered: boolean): string {
   const items = Array.from(list.children).filter((child) => child.tagName.toLowerCase() === 'li');
-  return `${items.map((item, index) => {
-    const content = childrenToMarkdown(item).trim().replace(/\n/gu, '\n  ');
-    return `${ordered ? `${index + 1}.` : '-'} ${content}`;
+  // A nested list sits inside its parent item after the item's own text; it
+  // must start on a new line (not `- Item- sub`), and lines after the first are
+  // indented to the item's content column (three spaces after `1. `), or the
+  // nesting is lost.
+  const nested = list.parentElement?.tagName.toLowerCase() === 'li' ? '\n' : '';
+  return `${nested}${items.map((item, index) => {
+    const marker = ordered ? `${index + 1}.` : '-';
+    const indent = ' '.repeat(marker.length + 1);
+    const content = childrenToMarkdown(item).trim().replace(/\n{3,}/gu, '\n\n')
+      .split('\n').map((line, lineIndex) => lineIndex === 0 || !line.trim() ? line.trimEnd() : `${indent}${line}`).join('\n');
+    return `${marker} ${content}`;
   }).join('\n')}\n\n`;
 }
 
@@ -345,3 +365,72 @@ function tableToMarkdown(table: HTMLElement): string {
 }
 
 function formatTableRow(row: string[]): string { return `| ${row.join(' | ')} |`; }
+
+/**
+ * Finds `source` where it is a whole link or image destination: inside `(…)`
+ * or `<…>` after a closing bracket, in a reference definition, or as an HTML
+ * `src` value. Text that merely contains `source` is not matched.
+ */
+export function imageDestinationRanges(text: string, source: string): { from: number; to: number }[] {
+  if (!source) return [];
+  const escaped = source.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const pattern = new RegExp(`(?<=\\]\\(<?|^ {0,3}\\[[^\\]\\r\\n]+\\]:[ \\t]*<?|\\bsrc=["']?)${escaped}(?=[)>\\s"']|$)`, 'gmu');
+  return [...text.matchAll(pattern)].map((match) => ({ from: match.index ?? 0, to: (match.index ?? 0) + source.length }));
+}
+
+export type ListKind = 'bullet' | 'task' | 'ordered';
+
+const listMarkerPattern = /^([ \t]*)(?:([-+*])[ \t]+\[[ xX]\](?:[ \t]+|$)|([-+*])(?:[ \t]+|$)|(\d{1,9})([.)])(?:[ \t]+|$))/u;
+
+/**
+ * Toggles a list kind on the selected lines. When every non-blank line already
+ * is that kind, the markers are removed; otherwise each line becomes that
+ * kind, replacing any other list marker instead of stacking a second one
+ * (`- - item`, `1. 1. item`, `- [ ] - item`). Indentation is kept, so nested
+ * items stay nested, and blank lines between items stay blank.
+ */
+export function toggleListLines(lines: readonly string[], kind: ListKind): string[] {
+  const parsed = lines.map((line) => {
+    const match = listMarkerPattern.exec(line);
+    const markerKind: ListKind | undefined = !match ? undefined
+      : line.slice(match[1]!.length).match(/^[-+*][ \t]+\[[ xX]\]/u) ? 'task'
+        : match[4] ? 'ordered' : 'bullet';
+    return { line, indent: match?.[1] ?? /^[ \t]*/u.exec(line)![0], marker: match?.[0] ?? '', markerKind };
+  });
+  const content = parsed.filter((item) => item.line.trim() || item.marker);
+  const isKind = (item: typeof parsed[number]) => item.markerKind === kind || (kind === 'bullet' && item.markerKind === 'task');
+  const remove = content.length > 0 && content.every(isKind);
+  const counters = new Map<string, number>();
+  return parsed.map((item) => {
+    if (remove) return item.marker ? item.indent + item.line.slice(item.marker.length) : item.line;
+    if (!item.line.trim() && !item.marker && lines.length > 1) return item.line;
+    if (item.markerKind === kind) {
+      if (kind === 'ordered') counters.set(item.indent, (counters.get(item.indent) ?? 0) + 1);
+      return item.line;
+    }
+    const text = item.marker ? item.line.slice(item.marker.length) : item.line.slice(item.indent.length);
+    let marker = '- ';
+    if (kind === 'task') marker = '- [ ] ';
+    if (kind === 'ordered') {
+      const number = (counters.get(item.indent) ?? 0) + 1;
+      counters.set(item.indent, number);
+      marker = `${number}. `;
+    }
+    return `${item.indent}${marker}${text}`;
+  });
+}
+
+/**
+ * Removes block markers and inline formatting from a selection. Markers are
+ * matched within one line only, so clearing a selection never joins its
+ * paragraphs or deletes the blank lines between them, and an image keeps its
+ * syntax instead of turning into `!alt`.
+ */
+export function clearMarkdownFormatting(text: string): string {
+  return text
+    .replace(/^[ \t]*(?:#{1,6}|>|[-+*](?:[ \t]+\[[ xX]\])?|\d{1,9}[.)])[ \t]+/gmu, '')
+    .replace(/(\*\*|__|~~|==)(\S(?:.*?\S)?)\1/gu, '$2')
+    .replace(/(?<!\*)\*(\S(?:.*?\S)?)\*(?!\*)/gu, '$1')
+    .replace(/`([^`\n]+)`/gu, '$1')
+    .replace(/(?<!!)\[([^\]\n]+)\]\([^)\n]+\)/gu, '$1');
+}

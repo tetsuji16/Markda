@@ -7,7 +7,7 @@ import { getStatistics } from './statistics.js';
 import { findMinimalChange } from './textChange.js';
 import { OutlineProvider } from './outlineProvider.js';
 import { getMessageCatalog, isRtlLocale } from './localization.js';
-import { isMarkdownDocumentPath, parseDocumentLink } from './documentLink.js';
+import { encodeLinkPath, isMarkdownDocumentPath, parseDocumentLink } from './documentLink.js';
 import { isPathInside, isRealPathInside, isRealPathOrNearestParentInside } from './pathSecurity.js';
 
 interface EditorView {
@@ -69,7 +69,14 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
   ): Promise<void> {
     panel.webview.options = {
       enableScripts: true,
-      localResourceRoots: [this.context.extensionUri, this.context.globalStorageUri, vscode.Uri.joinPath(document.uri, '..')],
+      // Images are often kept beside the document's folder (`../images/a.png`),
+      // so allow the whole workspace folder, not just the document's own folder.
+      localResourceRoots: [
+        this.context.extensionUri,
+        this.context.globalStorageUri,
+        vscode.Uri.joinPath(document.uri, '..'),
+        ...workspaceFolderUris(document.uri),
+      ],
     };
     const view: EditorView = { panel, document, messageQueue: Promise.resolve() };
     this.views.add(view);
@@ -371,7 +378,7 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
       ? path.relative(documentFolder, target.fsPath).replaceAll(path.sep, '/')
       : target.fsPath.replaceAll(path.sep, '/');
     if (useRelative && config.get<boolean>('image.ensureDotSlash', false) && !imagePath.startsWith('.')) imagePath = `./${imagePath}`;
-    return { path: encodeMarkdownPath(imagePath), alt: escapeMarkdownLabel(alt) };
+    return { path: encodeLinkPath(imagePath), alt: escapeMarkdownLabel(alt) };
   }
 
   private async manageImage(view: EditorView, sourceValue: string, from: number, action: 'move' | 'copy' | 'delete'): Promise<void> {
@@ -414,7 +421,7 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
     if (action === 'move') await vscode.workspace.fs.rename(source, target, { overwrite: false });
     else await vscode.workspace.fs.copy(source, target, { overwrite: false });
     const newSource = this.imagePayload(view, target, '').path;
-    this.post(view, { type: 'command', command: 'replaceImageSource', payload: { source: sourceValue, newSource, from } });
+    this.post(view, { type: 'command', command: 'replaceImageSource', payload: { source: sourceValue, newSource, from, onlyThisImage: action === 'copy' } });
   }
 
   private async openLink(documentUri: vscode.Uri, href: string): Promise<void> {
@@ -604,8 +611,9 @@ function isMessageType(value: unknown, type: string): boolean {
   return typeof value === 'object' && value !== null && 'type' in value && value.type === type;
 }
 
-function encodeMarkdownPath(value: string): string {
-  return value.split('/').map((segment) => encodeURIComponent(segment)).join('/');
+function workspaceFolderUris(uri: vscode.Uri): vscode.Uri[] {
+  const folder = vscode.workspace.getWorkspaceFolder?.(uri);
+  return folder ? [folder.uri] : [];
 }
 
 function escapeMarkdownLabel(value: string): string {

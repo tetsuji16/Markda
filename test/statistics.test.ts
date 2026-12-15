@@ -80,4 +80,10 @@ describe('getStatistics', () => {
     expect(result.headings).toHaveLength(500);
     expect(elapsed).toBeLessThan(1_500);
   });
+
+  it('does not list YAML front matter as a heading', () => {
+    const { headings } = analyzeDocument('---\ntitle: x\ntags: [a]\n---\n# A\n\nB\n---\n');
+    expect(headings.map((heading) => [heading.level, heading.text])).toEqual([[1, 'A'], [2, 'B']]);
+    expect(analyzeDocument('---\r\ntitle: x\r\n...\r\nText\r\n---\r\n').headings.map((heading) => heading.text)).toEqual(['Text']);
+  });
 });

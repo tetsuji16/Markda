@@ -7,7 +7,7 @@ import taskLists from 'markdown-it-task-lists';
 import { full as emoji } from 'markdown-it-emoji';
 import katex from 'katex';
 import {
-  collectMathReferences, inlineMathEnd, installDocumentFeatures, normalizeMathBlocks, prepareMathExpression,
+  collectMathReferences, headingAnchors, inlineMathEnd, installDocumentFeatures, normalizeMathBlocks, prepareMathExpression,
 } from './markdownFeatures.js';
 
 export interface RenderOptions {
@@ -80,7 +80,12 @@ function renderMath(
   });
 }
 
+/**
+ * The first level-1 heading as the reader sees it. Read from the parsed
+ * document, so a `# comment` in a code block or in YAML front matter is not
+ * taken for the title.
+ */
 export function extractTitle(markdown: string, fallback: string): string {
-  const heading = markdown.match(/^#\s+(.+)$/mu)?.[1]?.trim();
+  const heading = headingAnchors(markdown).find((candidate) => candidate.level === 1)?.text.trim();
   return heading || fallback;
 }

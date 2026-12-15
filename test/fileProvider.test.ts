@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { findFiles } = vi.hoisted(() => ({ findFiles: vi.fn() }));
+const { findFiles, stat } = vi.hoisted(() => ({ findFiles: vi.fn(), stat: vi.fn() }));
 const workspaceRoot = process.platform === 'win32' ? 'C:\\workspace' : '/workspace';
 
 function uri(value: string): { fsPath: string; toString(): string } {
@@ -22,8 +22,10 @@ vi.mock('vscode', () => ({
     }
     toString(): string { return `file:///${this.fsPath.replaceAll('\\', '/')}`; }
   },
+  FileType: { File: 1, Directory: 2 },
   workspace: {
     findFiles,
+    fs: { stat },
     workspaceFolders: [{ name: 'workspace', uri: { fsPath: process.platform === 'win32' ? 'C:\\workspace' : '/workspace' } }],
     getWorkspaceFolder: () => ({ name: 'workspace', uri: { fsPath: process.platform === 'win32' ? 'C:\\workspace' : '/workspace' } }),
   },
@@ -159,5 +161,37 @@ describe('FileProvider', () => {
     provider.recordOpen(active);
 
     expect(context.globalState.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists Markdown files that other programs create, delete, or rename into place', async () => {
+    vi.useFakeTimers();
+    try {
+      const existing = uri(path.join(workspaceRoot, 'a.md'));
+      const created = uri(path.join(workspaceRoot, 'pulled.md'));
+      const renamed = uri(path.join(workspaceRoot, 'notes.md'));
+      findFiles.mockResolvedValue([existing]);
+      const onDisk = new Set([existing.fsPath, created.fsPath, renamed.fsPath]);
+      stat.mockImplementation(async (value: { fsPath: string }) => {
+        if (onDisk.has(value.fsPath)) return { type: 1 };
+        throw Object.assign(new Error('missing'), { code: 'FileNotFound' });
+      });
+      const provider = new FileProvider({ globalState: { get: () => [], update: vi.fn(async () => undefined) } } as never);
+      await provider.getChildren();
+
+      provider.externalChange(created as never);
+      provider.externalChange(uri(path.join(workspaceRoot, 'node_modules', 'pkg', 'README.md')) as never);
+      provider.renameFiles([{ oldUri: uri(path.join(workspaceRoot, 'notes.txt.bak')) as never, newUri: renamed as never }]);
+      await vi.advanceTimersByTimeAsync(400);
+      expect((await provider.getChildren()).map((item) => item.label)).toEqual(['a.md', 'notes.md', 'pulled.md']);
+
+      onDisk.delete(created.fsPath);
+      provider.externalChange(created as never);
+      // A file replaced by a save is still on disk and stays listed.
+      provider.externalChange(existing as never);
+      await vi.advanceTimersByTimeAsync(400);
+      expect((await provider.getChildren()).map((item) => item.label)).toEqual(['a.md', 'notes.md']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
