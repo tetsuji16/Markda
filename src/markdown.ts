@@ -18,6 +18,8 @@ export interface RenderOptions {
    * is opted into. Otherwise HTML is stripped to avoid injecting untrusted markup.
    */
   html?: boolean;
+  /** Render `$…$`, `$$…$$` and math fences with KaTeX, as `markda.markdown.math` does in the editor. */
+  math?: boolean;
 }
 
 export function createMarkdownRenderer(options: RenderOptions = {}): MarkdownIt {
@@ -29,6 +31,18 @@ export function createMarkdownRenderer(options: RenderOptions = {}): MarkdownIt 
   });
   renderer.use(footnote).use(mark).use(sub).use(sup).use(taskLists, { enabled: true, label: true }).use(emoji);
   installDocumentFeatures(renderer);
+  if (options.math ?? true) installMath(renderer);
+  const defaultLinkOpen = renderer.renderer.rules.link_open
+    ?? ((tokens, index, renderOptions, _env, self) => self.renderToken(tokens, index, renderOptions));
+  renderer.renderer.rules.link_open = (tokens, index, renderOptions, env, self) => {
+    const token = tokens[index];
+    token?.attrSet('rel', 'noopener noreferrer');
+    return defaultLinkOpen(tokens, index, renderOptions, env, self);
+  };
+  return renderer;
+}
+
+function installMath(renderer: MarkdownIt): void {
   let mathReferences = collectMathReferences('');
   renderer.inline.ruler.after('escape', 'markda_math_inline', (state, silent) => {
     const end = inlineMathEnd(state.src, state.pos, state.posMax);
@@ -56,14 +70,6 @@ export function createMarkdownRenderer(options: RenderOptions = {}): MarkdownIt 
     mathReferences = collectMathReferences(source);
     return baseRender(normalizeMathBlocks(source), env);
   };
-  const defaultLinkOpen = renderer.renderer.rules.link_open
-    ?? ((tokens, index, renderOptions, _env, self) => self.renderToken(tokens, index, renderOptions));
-  renderer.renderer.rules.link_open = (tokens, index, renderOptions, env, self) => {
-    const token = tokens[index];
-    token?.attrSet('rel', 'noopener noreferrer');
-    return defaultLinkOpen(tokens, index, renderOptions, env, self);
-  };
-  return renderer;
 }
 
 function renderMath(

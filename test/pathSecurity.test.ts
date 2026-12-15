@@ -36,3 +36,12 @@ describe('isPathInside', () => {
     }
   });
 });
+
+describe('isSamePath', () => {
+  it('ignores letter case only where the file system does', async () => {
+    const { isSamePath } = await import('../src/pathSecurity.js');
+    expect(isSamePath('/work/Docs/Notes.md', '/work/docs/notes.md', true)).toBe(true);
+    expect(isSamePath('/work/Docs/Notes.md', '/work/docs/notes.md', false)).toBe(false);
+    expect(isSamePath('/work/docs/../docs/notes.md', '/work/docs/notes.md', false)).toBe(true);
+  });
+});

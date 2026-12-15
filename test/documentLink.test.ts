@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isMarkdownDocumentPath, parseDocumentLink } from '../src/documentLink.js';
+import { isMarkdownDocumentPath, opensInMarkdaByDefault, parseDocumentLink } from '../src/documentLink.js';
 
 describe('document links', () => {
   it('decodes local paths while preserving heading fragments', () => {
@@ -38,5 +38,14 @@ describe('document links', () => {
       expect(isMarkdownDocumentPath(path), path).toBe(true);
     }
     expect(isMarkdownDocumentPath('diagram.svg')).toBe(false);
+  });
+});
+
+describe('opening linked files', () => {
+  it('opens Markdown in Markda but leaves plain text files to the default editor', () => {
+    expect(opensInMarkdaByDefault('/work/notes.md')).toBe(true);
+    expect(opensInMarkdaByDefault('/work/NOTES.Markdown')).toBe(true);
+    expect(opensInMarkdaByDefault('/work/log.txt')).toBe(false);
+    expect(isMarkdownDocumentPath('/work/log.txt')).toBe(true);
   });
 });

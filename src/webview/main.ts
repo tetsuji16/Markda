@@ -25,7 +25,7 @@ import type {
   DocumentStatistics, EditorCommand, EditorDiagnostic, EditorSettings, EditorToHostMessage, Heading, HostToEditorMessage, TextChange,
 } from '../protocol.js';
 import {
-  collectMathReferences, headingAnchors, inlineMathEnd, inlineMathRanges, installDocumentFeatures, normalizeMathBlocks, prepareMathExpression,
+  collectMathReferences, headingAnchors, htmlAnchors, inlineMathEnd, inlineMathRanges, installDocumentFeatures, normalizeMathBlocks, prepareMathExpression,
 } from '../markdownFeatures.js';
 import { analyzeDocument, getStatistics } from '../statistics.js';
 import { findMinimalChange, mergeBlockEdit, rebaseLocalChange } from '../textChange.js';
@@ -1059,9 +1059,11 @@ function applyDiagnostics(diagnostics: readonly EditorDiagnostic[]): void {
 function focusDocumentAnchor(fragment: string): void {
   let decoded = fragment;
   try { decoded = decodeURIComponent(fragment); } catch { /* Keep the literal fragment. */ }
-  const heading = headingAnchors(view.state.doc.toString()).find((candidate) => candidate.slug === decoded);
-  if (!heading) return;
-  const position = Math.max(0, Math.min(heading.from, view.state.doc.length));
+  const source = view.state.doc.toString();
+  const target = headingAnchors(source).find((candidate) => candidate.slug === decoded)
+    ?? htmlAnchors(source).find((candidate) => candidate.id === decoded);
+  if (!target) return;
+  const position = Math.max(0, Math.min(target.from, view.state.doc.length));
   unfoldContaining(view, position);
   view.dispatch({ selection: EditorSelection.cursor(position), effects: EditorView.scrollIntoView(position, { y: 'center' }) });
   view.focus();

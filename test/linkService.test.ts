@@ -70,4 +70,10 @@ describe('workspace link integration', () => {
     await expect(service.prepareRename([{ oldUri: document('', '/workspace/b.md').uri, newUri: document('', '/workspace/c.md').uri }] as never)).rejects.toThrow('changed during review');
     service.dispose();
   });
+  it('accepts anchors written as HTML ids, but not ones shown as code', async () => {
+    const service = new LinkService();
+    await service.check(document('<a id="setup"></a>\nText <span id=\'inline\'>x</span> <a name="old">y</a>\n\n```html\n<a id="code"></a>\n```\n[a](#setup) [b](#inline) [c](#old) [d](#code)') as never);
+    expect(mocks.set.mock.calls[0]?.[1].map((diagnostic: {message: string}) => diagnostic.message)).toEqual(['Heading anchor not found: code']);
+    service.dispose();
+  });
 });

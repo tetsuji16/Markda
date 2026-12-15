@@ -71,3 +71,14 @@ describe('Math delimiters', () => {
     expect(createMarkdownRenderer().render('---\ntext\n')).toBe('<hr>\n<p>text</p>\n');
   });
 });
+
+describe('math setting', () => {
+  it('leaves dollar signs and math fences as written when math is turned off', () => {
+    const source = 'Price $5 and $x$\n\n$$\ny = 1\n$$\n\n```math\nz\n```\n';
+    const off = createMarkdownRenderer({ math: false }).render(source);
+    expect(off).not.toContain('katex');
+    expect(off).toContain('$x$');
+    expect(off).toContain('<code class="language-math">z\n</code>');
+    expect(createMarkdownRenderer().render(source)).toContain('katex');
+  });
+});

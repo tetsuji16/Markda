@@ -2,6 +2,17 @@
 
 All notable changes to Markda are documented in this file.
 
+## 0.1.48 - 2026-12-15
+
+- Link checks accept anchors written as raw HTML, such as `<a id="setup"></a>`
+  or `<a name="setup">`, and following such a link jumps to it in the editor.
+- Following a link to a `.txt` file opens it in the default text editor.
+  Markda opens plain text files only when you choose it.
+- HTML, PDF, and PNG exports follow the `markda.markdown.math` setting, so
+  dollar signs stay as written when math is turned off.
+- Backlinks on Windows and macOS find links whose path differs from the file
+  name only in letter case.
+
 ## 0.1.47 - 2026-12-15
 
 - YAML front matter no longer shows up as a heading in the outline, and the

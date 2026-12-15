@@ -43,6 +43,7 @@ export class ExportService {
     const renderer = createMarkdownRenderer({
       breaks: documentConfig.get('markdown.breaks', false),
       html: documentConfig.get('markdown.html', true) && documentConfig.get('security.allowUnsafeHtml', false),
+      math: documentConfig.get('markdown.math', true),
     });
     const body = renderer.render(markdown);
     const html = styled
@@ -274,6 +275,7 @@ export class ExportService {
     const renderer = createMarkdownRenderer({
       breaks: config.get('markdown.breaks', false),
       html: config.get('markdown.html', true) && config.get('security.allowUnsafeHtml', false),
+      math: config.get('markdown.math', true),
     });
     // The browser loads this page from file:// with the document folder as its
     // base, so `//host/share/x.png` would become a UNC path on Windows.
