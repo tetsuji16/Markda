@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { parseDocumentLink, isMarkdownDocumentPath } from './documentLink.js';
-import { headingAnchors } from './markdownFeatures.js';
+import type { headingAnchors } from './markdownFeatures.js';
 import { isPathInside } from './pathSecurity.js';
 import { realpath } from 'node:fs/promises';
 
@@ -66,7 +66,7 @@ export class LinkService implements vscode.Disposable, vscode.TreeDataProvider<v
   async check(document: vscode.TextDocument): Promise<void> {
     if (document.uri.scheme !== 'file') return;
     const generation = ++this.generation;
-    const { extractLocalLinks } = await import('./workspaceLinks.js');
+    const { extractLocalLinks, headingAnchors: anchors } = await import('./workspaceLinks.js');
     const version = document.version;
     const text = document.getText();
     const results: vscode.Diagnostic[] = [];
@@ -90,8 +90,8 @@ export class LinkService implements vscode.Disposable, vscode.TreeDataProvider<v
         const source = await targets.get(key);
         if (source === null) continue;
         if (source === undefined) message = vscode.l10n.t('Link target does not exist or cannot be read: {0}', link.href);
-        else if (fragment && isMarkdownDocumentPath(uri.fsPath)) message = missingAnchor(source, fragment);
-      } else if (fragment) message = missingAnchor(text, fragment);
+        else if (fragment && isMarkdownDocumentPath(uri.fsPath)) message = missingAnchor(anchors, source, fragment);
+      } else if (fragment) message = missingAnchor(anchors, text, fragment);
       if (message) {
         const diagnostic = new vscode.Diagnostic(new vscode.Range(document.positionAt(link.from), document.positionAt(link.to)), message, vscode.DiagnosticSeverity.Warning);
         diagnostic.source = 'Markda links';
@@ -186,8 +186,8 @@ export class LinkService implements vscode.Disposable, vscode.TreeDataProvider<v
   }
 }
 
-function missingAnchor(text: string, fragment: string): string | undefined {
+function missingAnchor(anchors: typeof headingAnchors, text: string, fragment: string): string | undefined {
   let decoded: string;
   try { decoded = decodeURIComponent(fragment); } catch { return vscode.l10n.t('Invalid heading anchor: {0}', fragment); }
-  return headingAnchors(text).some((heading) => heading.slug === decoded) ? undefined : vscode.l10n.t('Heading anchor not found: {0}', decoded);
+  return anchors(text).some((heading) => heading.slug === decoded) ? undefined : vscode.l10n.t('Heading anchor not found: {0}', decoded);
 }

@@ -188,7 +188,7 @@ describe('smart paste conversion', () => {
 
 describe('mixed line endings', () => {
   it('maps editor offsets onto each line break of the host text', async () => {
-    const { createRawOffsetMapper } = await import('../src/webview/editorLogic');
+    const { createRawOffsetMapper } = await import('../src/webview/editorLogic.js');
     const raw = 'a\r\nb\nc\rd\r\ne';
     const toRaw = createRawOffsetMapper(raw);
     // editor text: a\nb\nc\nd\ne
@@ -196,7 +196,7 @@ describe('mixed line endings', () => {
   });
 
   it('keeps untouched line endings when serializing a full snapshot', async () => {
-    const { serializeAgainst } = await import('../src/webview/editorLogic');
+    const { serializeAgainst } = await import('../src/webview/editorLogic.js');
     const raw = 'one\r\ntwo\nthree\r\nfour';
     expect(serializeAgainst(raw, 'one\ntwo\nthree\nfour', '\r\n')).toBe(raw);
     expect(serializeAgainst(raw, 'one\ntwo!\nthree\nfour', '\r\n')).toBe('one\r\ntwo!\nthree\r\nfour');

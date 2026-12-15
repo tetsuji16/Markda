@@ -3,6 +3,10 @@ import MarkdownIt from 'markdown-it';
 import { decodeHTML } from 'entities';
 import { parseDocumentLink } from './documentLink.js';
 
+export { localImageSources, namesMentioned } from './imageAudit.js';
+// Loaded on demand by the extension host so the parser stays out of activation.
+export { headingAnchors } from './markdownFeatures.js';
+
 export interface LinkRange {
   from: number;
   to: number;

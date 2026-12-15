@@ -13,7 +13,6 @@ import { changeEncoding } from './encoding.js';
 import { FileProvider } from './fileProvider.js';
 import { OutlineProvider } from './outlineProvider.js';
 import type { Heading } from './protocol.js';
-import { localImageSources, namesMentioned } from './imageAudit.js';
 import { analyzeDocument, getStatistics } from './statistics.js';
 import { headingEdit, locateHeading, moveHeadingSectionEdit, type HeadingOperation } from './headingEdits.js';
 import { LinkService } from './linkService.js';
@@ -323,6 +322,9 @@ async function deleteMarkdownFile(uri: vscode.Uri | undefined, files: FileProvid
 async function auditDocumentImages(document?: vscode.TextDocument): Promise<void> {
   if (!document) return;
   const folder = path.dirname(document.uri.fsPath);
+  // The audit parses Markdown; load it with the link bundle so the parser stays
+  // out of the activation bundle.
+  const { localImageSources, namesMentioned } = await import('./workspaceLinks.js');
   const localSources = localImageSources(document.getText());
   const missing: string[] = [];
   for (const source of localSources) {
