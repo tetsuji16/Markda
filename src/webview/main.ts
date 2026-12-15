@@ -28,7 +28,7 @@ import {
   collectMathReferences, headingAnchors, inlineMathEnd, inlineMathRanges, installDocumentFeatures, normalizeMathBlocks, prepareMathExpression,
 } from '../markdownFeatures.js';
 import { analyzeDocument, getStatistics } from '../statistics.js';
-import { findMinimalChange, rebaseLocalChange } from '../textChange.js';
+import { findMinimalChange, mergeBlockEdit, rebaseLocalChange } from '../textChange.js';
 import { enMessages, formatMessage } from '../locales/core.js';
 import type { MessageKey } from '../locales/core.js';
 import {
@@ -3337,8 +3337,12 @@ class CodeBlockWidget extends WidgetType {
       rendered.tabIndex = 0;
       rendered.setAttribute('role', 'button');
       rendered.setAttribute('aria-label', t('editMath'));
-      const sourceEditor = createBlockSourceEditor(this.editor, this.source,
-        (value) => commitCodeBlock(this.editor, this.from, value, undefined));
+      let base = this.source;
+      const sourceEditor = createBlockSourceEditor(this.editor, this.source, (value) => {
+        const resync = commitCodeBlock(this.editor, this.from, value, undefined, base);
+        if (resync !== undefined) sourceEditor.value = resync;
+        base = resync ?? value;
+      });
       sourceEditor.hidden = true;
       sourceEditor.addEventListener('focus', () => { activeCodeFrom = this.from; });
       sourceEditor.addEventListener('blur', () => {
@@ -3362,8 +3366,12 @@ class CodeBlockWidget extends WidgetType {
       rendered.tabIndex = 0;
       rendered.setAttribute('role', 'button');
       rendered.setAttribute('aria-label', t('editMermaid'));
-      const sourceEditor = createBlockSourceEditor(this.editor, this.source,
-        (value) => commitCodeBlock(this.editor, this.from, value, undefined));
+      let base = this.source;
+      const sourceEditor = createBlockSourceEditor(this.editor, this.source, (value) => {
+        const resync = commitCodeBlock(this.editor, this.from, value, undefined, base);
+        if (resync !== undefined) sourceEditor.value = resync;
+        base = resync ?? value;
+      });
       sourceEditor.hidden = true;
       sourceEditor.addEventListener('focus', () => { activeCodeFrom = this.from; });
       sourceEditor.addEventListener('blur', () => {
@@ -3407,7 +3415,16 @@ class CodeBlockWidget extends WidgetType {
       let timer: number | undefined;
       let dirty = false;
       let composing = false;
-      const commit = () => commitCodeBlock(this.editor, this.from, editablePlainText(code), undefined);
+      let base = this.source;
+      const commit = () => {
+        const value = editablePlainText(code);
+        const resync = commitCodeBlock(this.editor, this.from, value, undefined, base);
+        if (resync !== undefined) {
+          code.textContent = resync;
+          highlightCode(code, resync, this.language);
+        }
+        base = resync ?? value;
+      };
       const commitIfDirty = () => {
         if (!dirty) return;
         dirty = false;
@@ -3482,14 +3499,22 @@ function commitIndentedCode(editor: EditorView, from: number, source: string): v
   }
 }
 
-function commitCodeBlock(editor: EditorView, from: number, source: string | undefined, language: string | undefined): void {
+/**
+ * Writes a code block's language or content back to the document. When `base`
+ * (the text the block editor started from) is given, a change made to the
+ * block from elsewhere in the meantime is merged instead of overwritten. The
+ * return value is the block's text when the editor must show it instead of
+ * its own, because the two edits overlapped.
+ */
+function commitCodeBlock(editor: EditorView, from: number, source: string | undefined, language: string | undefined, base?: string): string | undefined {
   const opening = editor.state.doc.lineAt(Math.min(from, editor.state.doc.length));
   const match = opening.text.match(/^(\s*)(```|~~~)\s*([^\s`]*)/u);
-  if (!match) return;
+  if (!match) return undefined;
   let closing = opening.number + 1;
   const closePattern = new RegExp(`^\\s*${match[2]}\\s*$`, 'u');
   while (closing <= editor.state.doc.lines && !closePattern.test(editor.state.doc.line(closing).text)) closing++;
-  if (closing > editor.state.doc.lines) return;
+  if (closing > editor.state.doc.lines) return undefined;
+  let resync: string | undefined;
   const changes: { from: number; to: number; insert: string }[] = [];
   if (language !== undefined && language !== (match[3] ?? '')) {
     changes.push({ from: opening.from, to: opening.to, insert: `${match[1] ?? ''}${match[2] ?? '```'}${language}` });
@@ -3497,12 +3522,24 @@ function commitCodeBlock(editor: EditorView, from: number, source: string | unde
   if (source !== undefined) {
     const closingLine = editor.state.doc.line(closing);
     const { from: contentFrom, to: contentTo } = codeContentRange(editor.state, opening.to, closingLine.from);
-    const replacement = source.replace(/\r?\n$/u, '');
-    if (editor.state.sliceDoc(contentFrom, contentTo) !== replacement) {
+    const current = editor.state.sliceDoc(contentFrom, contentTo);
+    let replacement = source.replace(/\r?\n$/u, '');
+    if (base !== undefined) {
+      const merged = mergeBlockEdit(base.replace(/\r?\n$/u, ''), replacement, current);
+      replacement = merged.text;
+      if (merged.conflict) {
+        setSyncState('conflict');
+        resync = current;
+      } else if (replacement !== source.replace(/\r?\n$/u, '')) {
+        resync = replacement;
+      }
+    }
+    if (current !== replacement) {
       changes.push({ from: contentFrom, to: contentTo, insert: replacement });
     }
   }
   if (changes.length) editor.dispatch({ changes });
+  return resync;
 }
 
 function codeContentRange(state: EditorState, openingTo: number, closingFrom: number): { from: number; to: number } {

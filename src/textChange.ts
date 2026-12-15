@@ -49,3 +49,17 @@ export function rebaseLocalChange(base: string, local: string, remote: string): 
   }
   return undefined;
 }
+
+/**
+ * Merges an edit made in an embedded block editor with whatever the document
+ * now holds for that block. `base` is the text the block editor started from.
+ * Non-overlapping changes are combined; overlapping ones report a conflict and
+ * keep the document's text.
+ */
+export function mergeBlockEdit(base: string, local: string, current: string): { text: string; conflict: boolean } {
+  if (current === base || current === local) return { text: local, conflict: false };
+  if (local === base) return { text: current, conflict: false };
+  const rebased = rebaseLocalChange(base, local, current);
+  if (!rebased) return { text: current, conflict: true };
+  return { text: applyTextChange(current, rebased.local), conflict: false };
+}
