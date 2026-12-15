@@ -16,6 +16,8 @@
 5. Publish with `npm run publish:marketplace`, or upload the verified VSIX in the publisher management page.
 6. Remove `"preview": true` from `package.json` when the extension is ready to be presented as stable.
 
+Merging a version bump to `main` also publishes it: `.github/workflows/publish-marketplace.yml` builds, tests and publishes the VSIX (an already published version is skipped). When that succeeds, `.github/workflows/release.yml` tags the commit that set the version as `v<version>` and creates a GitHub Release from that version's `CHANGELOG.md` entry. It skips versions that already have a tag, and can also be run by hand from the Actions tab.
+
 For an early-access build, use `npm run package:pre-release` and `npm run publish:pre-release` instead. VS Code extension versions must remain in `major.minor.patch` form; the pre-release channel is selected by the publish flag.
 
 ## Localization and public descriptions
