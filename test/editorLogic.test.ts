@@ -95,6 +95,20 @@ describe('liveEnterEdit', () => {
     expect(liveEnterEdit('one\r\ntwo', 8, true)?.insert).toBe('  \r\n');
   });
 
+  it('follows CommonMark fence rules', () => {
+    const longFence = '````md\n```\ninside long fence\n````\nafter';
+    expect(liveEnterEdit(longFence, longFence.indexOf('inside') + 6, false)).toBeUndefined();
+    expect(liveEnterEdit(longFence, longFence.length, false)?.insert).toBe('\n\n');
+    const mixed = '~~~\n```\nstill code\n~~~\nprose';
+    expect(liveEnterEdit(mixed, mixed.indexOf('still') + 5, false)).toBeUndefined();
+    expect(liveEnterEdit(mixed, mixed.length, false)?.insert).toBe('\n\n');
+    const indented = 'intro\n\n    ```\nprose after indented code';
+    expect(liveEnterEdit(indented, indented.length, false)?.insert).toBe('\n\n');
+    const withText = '``` not closing ```\nprose';
+    expect(liveEnterEdit(withText, withText.length, false)?.insert).toBe('\n\n');
+    expect(liveEnterEdit('    indented code', 17, false)).toBeUndefined();
+  });
+
   it('keeps native newline behavior inside code fences', () => {
     const code = '```ts\nconst value = 1;\n```';
     expect(liveEnterEdit(code, code.indexOf(';'), false)).toBeUndefined();

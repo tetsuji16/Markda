@@ -106,6 +106,8 @@ export function liveEnterEdit(text: string, position: number, shiftKey: boolean,
   // Lists, quotes, fences, HTML blocks, headings and thematic rules have their
   // own Markdown continuation/termination behavior in CodeMirror.
   if (/^\s*(?:[-+*]\s|\d+[.)]\s|>\s?|```|~~~|#{1,6}\s|<|(?:[-*_]\s*){3,})/u.test(line)) return undefined;
+  // Indented lines are code blocks or list continuations; keep native Enter.
+  if (/^(?: {4}|\t)/u.test(line)) return undefined;
   if (!line.trim()) return undefined;
 
   const after = text.slice(safePosition, lineEnd);
@@ -118,13 +120,26 @@ export function liveEnterEdit(text: string, position: number, shiftKey: boolean,
   return { from: safePosition, to: safePosition, insert, cursor: safePosition + insert.length };
 }
 
+/**
+ * Follows CommonMark fence rules: a fence opens with at most three spaces of
+ * indentation and three or more backticks or tildes (a backtick fence's info
+ * string has no backticks), and closes only with the same character, at least
+ * as long, and nothing else on the line.
+ */
 function isInsideFence(text: string, position: number): boolean {
-  let fence = '';
-  for (const line of text.slice(0, position).split(/\r\n|\r|\n/u)) {
-    const marker = line.match(/^\s*(```|~~~)/u)?.[1] ?? '';
-    if (!marker) continue;
-    if (!fence) fence = marker;
-    else if (marker === fence) fence = '';
+  let fence: { character: string; length: number } | undefined;
+  const lines = text.slice(0, position).split(/\r\n|\r|\n/u);
+  // The cursor's own line is still being typed; only completed lines count.
+  lines.pop();
+  for (const line of lines) {
+    if (!fence) {
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+      if (!open || (open[1]!.startsWith('`') && open[2]!.includes('`'))) continue;
+      fence = { character: open[1]![0]!, length: open[1]!.length };
+    } else {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line);
+      if (close && close[1]![0] === fence.character && close[1]!.length >= fence.length) fence = undefined;
+    }
   }
   return Boolean(fence);
 }
