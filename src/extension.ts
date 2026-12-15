@@ -13,6 +13,7 @@ import { changeEncoding } from './encoding.js';
 import { FileProvider } from './fileProvider.js';
 import { OutlineProvider } from './outlineProvider.js';
 import type { Heading } from './protocol.js';
+import { localImageSources, namesMentioned } from './imageAudit.js';
 import { analyzeDocument, getStatistics } from './statistics.js';
 import { headingEdit, locateHeading, moveHeadingSectionEdit, type HeadingOperation } from './headingEdits.js';
 import { LinkService } from './linkService.js';
@@ -322,12 +323,7 @@ async function deleteMarkdownFile(uri: vscode.Uri | undefined, files: FileProvid
 async function auditDocumentImages(document?: vscode.TextDocument): Promise<void> {
   if (!document) return;
   const folder = path.dirname(document.uri.fsPath);
-  const localSources = [...document.getText().matchAll(/!\[[^\]]*\]\((?:<)?([^)\s>]+)(?:>)?(?:\s+["'][^"']*["'])?\)/gu)]
-    .map((match) => match[1]!)
-    .filter((source) => !/^(?:https?:|data:|#)/iu.test(source))
-    .map((source) => {
-      try { return decodeURIComponent(source.replace(/\\([() ])/gu, '$1')); } catch { return source; }
-    });
+  const localSources = localImageSources(document.getText());
   const missing: string[] = [];
   for (const source of localSources) {
     try { await vscode.workspace.fs.stat(vscode.Uri.file(path.resolve(folder, source))); }
@@ -346,6 +342,16 @@ async function auditDocumentImages(document?: vscode.TextDocument): Promise<void
       .map(([name]) => vscode.Uri.file(path.join(assetFolder, name)))
       .filter((uri) => !used.has(uri.fsPath.toLocaleLowerCase()));
   } catch { /* An asset folder is optional. */ }
+  // Other documents may share this asset folder. Keep any file whose name
+  // appears in one of them, and offer nothing when they cannot all be read.
+  if (unused.length) {
+    const others = await otherDocumentTexts(document);
+    if (others === undefined) unused = [];
+    else {
+      const mentioned = namesMentioned(unused.map((uri) => path.basename(uri.fsPath)), others);
+      unused = unused.filter((uri) => !mentioned.has(path.basename(uri.fsPath)));
+    }
+  }
   const summary = vscode.l10n.t('{0} missing image references · {1} unused asset files', missing.length, unused.length);
   const review = unused.length ? vscode.l10n.t('Review Unused') : undefined;
   const selected = await vscode.window.showInformationMessage(summary, ...(review ? [review] : []));
@@ -355,6 +361,27 @@ async function auditDocumentImages(document?: vscode.TextDocument): Promise<void
   })), { canPickMany: true, placeHolder: vscode.l10n.t('Select unused image files to move to trash') });
   if (!picked?.length) return;
   for (const item of picked) await vscode.workspace.fs.delete(item.uri, { useTrash: true });
+}
+
+/** Reads the other Markdown documents that could use the same images, or returns undefined when any cannot be read. */
+async function otherDocumentTexts(document: vscode.TextDocument): Promise<string[] | undefined> {
+  const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
+  const pattern = workspaceFolder
+    ? new vscode.RelativePattern(workspaceFolder, '**/*.{md,markdown,mdown,mkd,mkdn,mdwn,txt}')
+    : new vscode.RelativePattern(vscode.Uri.file(path.dirname(document.uri.fsPath)), '*.{md,markdown,mdown,mkd,mkdn,mdwn,txt}');
+  try {
+    const uris = await vscode.workspace.findFiles(pattern, '**/{node_modules,.git}/**', 5001);
+    if (uris.length > 5000) return undefined;
+    const texts: string[] = [];
+    for (const uri of uris) {
+      if (uri.toString() === document.uri.toString()) continue;
+      const open = vscode.workspace.textDocuments.find((item) => item.uri.toString() === uri.toString());
+      texts.push(open ? open.getText() : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8'));
+    }
+    return texts;
+  } catch {
+    return undefined;
+  }
 }
 
 async function editHeading(
