@@ -40,3 +40,23 @@ describe('Markdown renderer', () => {
     expect(output).not.toContain('\\label{energy}');
   });
 });
+
+describe('Math delimiters', () => {
+  it('keeps currency amounts as text', () => {
+    const output = createMarkdownRenderer().render('It costs $5 and $10, or $20.');
+    expect(output).not.toContain('katex');
+    expect(output).toContain('$5 and $10');
+  });
+
+  it('still renders ordinary inline math', () => {
+    const output = createMarkdownRenderer().render('Let $x+1$ be $y$.');
+    expect(output.match(/class="katex"/gu)?.length).toBe(2);
+  });
+
+  it('leaves $$ lines inside fenced code blocks as code', () => {
+    const output = createMarkdownRenderer().render(['```markdown', '$$', 'E=mc^2', '$$', '```', '', '$$', 'a=b', '$$'].join('\n'));
+    expect(output).toContain('<code class="language-markdown">$$\nE=mc^2\n$$\n</code>');
+    expect(output).toContain('markda-math-block');
+    expect(output.match(/markda-math-block/gu)?.length).toBe(1);
+  });
+});

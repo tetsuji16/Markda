@@ -42,3 +42,22 @@ describe('Typora-compatible document features', () => {
     expect(prepareMathExpression('\\ref{first}+\\eqref{second}', references, false)).toBe('1+(A)');
   });
 });
+
+describe('inline math detection', () => {
+  it('follows Pandoc rules for opening and closing dollars', async () => {
+    const { inlineMathRanges } = await import('../src/markdownFeatures.js');
+    const ranges = (text: string) => inlineMathRanges(text).map(({ from, to }) => text.slice(from, to));
+    expect(ranges('$5 and $10')).toEqual([]);
+    expect(ranges('price $ 5 $')).toEqual([]);
+    expect(ranges('$x$ and $a+b$')).toEqual(['$x$', '$a+b$']);
+    expect(ranges('escaped \\$x$ and $\\$5$')).toEqual(['$\\$5$']);
+    expect(ranges('`$x$` code')).toEqual([]);
+    expect(ranges('$$x$$')).toEqual([]);
+  });
+
+  it('keeps line breaks when rewriting display math', async () => {
+    const { normalizeMathBlocks } = await import('../src/markdownFeatures.js');
+    expect(normalizeMathBlocks('a\r\n$$\r\nx\r\n$$\r\nb')).toBe('a\r\n```math\r\nx\r\n```\r\nb');
+    expect(normalizeMathBlocks('~~~\n$$\nx\n$$\n~~~')).toBe('~~~\n$$\nx\n$$\n~~~');
+  });
+});

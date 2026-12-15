@@ -24,7 +24,7 @@ import type {
   DocumentStatistics, EditorCommand, EditorDiagnostic, EditorSettings, EditorToHostMessage, Heading, HostToEditorMessage, TextChange,
 } from '../protocol.js';
 import {
-  collectMathReferences, headingAnchors, installDocumentFeatures, prepareMathExpression,
+  collectMathReferences, headingAnchors, inlineMathEnd, inlineMathRanges, installDocumentFeatures, normalizeMathBlocks, prepareMathExpression,
 } from '../markdownFeatures.js';
 import { analyzeDocument, getStatistics } from '../statistics.js';
 import { findMinimalChange, rebaseLocalChange } from '../textChange.js';
@@ -2227,8 +2227,7 @@ function createClientRenderer(): MarkdownIt {
 
 function installMath(renderer: MarkdownIt): void {
   renderer.inline.ruler.after('escape', 'markda_math_inline', (state, silent) => {
-    if (state.src[state.pos] !== '$' || state.src[state.pos + 1] === '$') return false;
-    const end = state.src.indexOf('$', state.pos + 1);
+    const end = inlineMathEnd(state.src, state.pos, state.posMax);
     if (end < 0) return false;
     if (!silent) {
       const token = state.push('markda_math_inline', 'math', 0);
@@ -2251,7 +2250,7 @@ function installMath(renderer: MarkdownIt): void {
 
 function prepareMarkdownForPreview(source: string): string {
   if (!settings.markdown.math) return source;
-  return source.replace(/^\$\$[ \t]*\r?\n([\s\S]*?)\r?\n\$\$[ \t]*$/gmu, (_match, expression: string) => `\`\`\`math\n${expression}\n\`\`\``);
+  return normalizeMathBlocks(source);
 }
 
 function loadKatex(): Promise<typeof import('katex')['default']> {
@@ -5129,9 +5128,10 @@ function addInlineDecorations(
       output.push({ from: start + markerLength, to: end - markerLength, decoration: Decoration.mark({ class: className }) });
     }
   }
-  for (const match of text.matchAll(/\$([^$\n]+)\$/gu)) {
-    const start = lineFrom + (match.index ?? 0);
-    const end = start + match[0].length;
+  for (const range of inlineMathRanges(text)) {
+    const start = lineFrom + range.from;
+    const end = lineFrom + range.to;
+    const expression = text.slice(range.from + 1, range.to - 1);
     if (linkRanges.some((range) => start < range.end && end > range.start)) continue;
     const expanded = selectionIntersects(selectionFrom, selectionTo, start, end);
     if (expanded) {
@@ -5143,7 +5143,7 @@ function addInlineDecorations(
       addMetaDecoration(output, end - 1, end, true);
     } else {
       output.push({ from: start, to: end, decoration: Decoration.replace({
-        widget: new MathWidget(match[1] ?? '', false, editor, start),
+        widget: new MathWidget(expression, false, editor, start),
       }) });
     }
   }
