@@ -211,15 +211,19 @@ function nodeToMarkdown(node: Node): string {
     case 'em': case 'i': return `*${content}*`;
     case 'del': case 's': case 'strike': return `~~${content}~~`;
     case 'mark': return `==${content}==`;
-    case 'code': return node.parentElement?.tagName.toLowerCase() === 'pre' ? content : `\`${content}\``;
-    case 'pre': return `\`\`\`\n${node.textContent ?? ''}\n\`\`\`\n\n`;
+    case 'code': return node.parentElement?.tagName.toLowerCase() === 'pre' ? content : inlineCode(content);
+    case 'pre': {
+      const code = (node.textContent ?? '').replace(/\r\n?/gu, '\n').replace(/\n$/u, '');
+      const fence = '`'.repeat(Math.max(3, longestRun(code, '`') + 1));
+      return `${fence}\n${code}\n${fence}\n\n`;
+    }
     case 'a': {
       const href = node.getAttribute('href') ?? '';
-      return href ? `[${content || href}](${href.replaceAll(' ', '%20')})` : content;
+      return href ? `[${content || href}](${linkDestination(href)})` : content;
     }
     case 'img': {
       const source = node.getAttribute('src') ?? '';
-      return source ? `![${node.getAttribute('alt') ?? ''}](${source.replaceAll(' ', '%20')})` : '';
+      return source ? `![${node.getAttribute('alt') ?? ''}](${linkDestination(source)})` : '';
     }
     case 'blockquote': return `${content.trim().split('\n').map((line) => `> ${line}`).join('\n')}\n\n`;
     case 'ul': return listToMarkdown(node, false);
@@ -228,6 +232,28 @@ function nodeToMarkdown(node: Node): string {
     case 'li': return content;
     default: return content;
   }
+}
+
+function longestRun(text: string, character: string): number {
+  let longest = 0;
+  let current = 0;
+  for (const value of text) {
+    current = value === character ? current + 1 : 0;
+    longest = Math.max(longest, current);
+  }
+  return longest;
+}
+
+/** Wraps code in enough backticks that backticks inside it stay literal. */
+function inlineCode(code: string): string {
+  const fence = '`'.repeat(longestRun(code, '`') + 1);
+  const padding = code.startsWith('`') || code.endsWith('`') ? ' ' : '';
+  return `${fence}${padding}${code}${padding}${fence}`;
+}
+
+/** Escapes characters that would end or break a Markdown link destination. */
+function linkDestination(href: string): string {
+  return href.trim().replace(/[\\()<>]/gu, (character) => `\\${character}`).replace(/\s/gu, (character) => encodeURIComponent(character));
 }
 
 function listToMarkdown(list: HTMLElement, ordered: boolean): string {

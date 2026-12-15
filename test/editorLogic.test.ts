@@ -170,6 +170,16 @@ describe('smart paste conversion', () => {
         new FakeElement('UL', [new FakeElement('LI', [new FakeText('One')]), new FakeElement('LI', [new FakeText('Two')])]),
       ]);
       expect(domFragmentToMarkdown(root as unknown as ParentNode)).toBe('## Title\n\nUse **bold** and [link](https://example.com/a%20b)\n\n- One\n- Two');
+      const code = new FakeElement('BODY', [
+        new FakeElement('P', [
+          new FakeElement('CODE', [new FakeText('a`b')]), new FakeText(' '),
+          new FakeElement('CODE', [new FakeText('`x`')]), new FakeText(' '),
+          new FakeElement('A', [new FakeText('wiki')], { href: 'https://example.com/Foo_(bar)' }),
+        ]),
+        new FakeElement('PRE', [new FakeElement('CODE', [new FakeText('```js\nx()\n```\n')])]),
+      ]);
+      expect(domFragmentToMarkdown(code as unknown as ParentNode)).toBe(
+        '``a`b`` `` `x` `` [wiki](https://example.com/Foo_\\(bar\\))\n\n````\n```js\nx()\n```\n````');
     } finally {
       Object.assign(globalThis, { Node: originalNode, HTMLElement: originalElement });
     }
