@@ -1,3 +1,4 @@
+import { inlineDestinations, standaloneImage } from './inlineDestinations.js';
 import { headingFolding, toggleHeadingFold, foldAllHeadings, unfoldAllHeadings, focusCurrentSection, unfoldContaining } from './headingFolding.js';
 import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands';
 import '@vscode/codicons/dist/codicon.css';
@@ -394,6 +395,40 @@ const diagnosticDecorationsField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
+/** Keep horizontal/bidi and wrapping geometry from CodeMirror. Its vertical
+ * bounds come from the caret endpoints, which can be hidden Markdown syntax
+ * (zero height) or glyphs taller than their heading's CSS line box. */
+function compactLineMarkers(editor: EditorView, pos: number, originY: number, className: string,
+  selection: ReturnType<typeof EditorSelection.range>): readonly RectangleMarker[] {
+  const markers = RectangleMarker.forRange(editor, className, selection);
+  if (!markers.length) return markers;
+  const { node } = editor.domAtPos(pos, 1);
+  const line = (node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement)?.closest('.cm-line');
+  if (!line) return markers; // An independently rendered block widget.
+  const bounds = line.getBoundingClientRect();
+  let fragments: DOMRect[] | undefined;
+  return markers.flatMap(marker => {
+    let top = marker.top + originY;
+    let bottom = top + marker.height;
+    if (marker.height === 0 && marker.width !== null && marker.width > 0) {
+      // Prefer a real painted text fragment on this visual row, not the
+      // logical line height: a wrapped paragraph may span several rows.
+      if (!fragments) {
+        const content = document.createRange();
+        content.selectNodeContents(line);
+        fragments = Array.from(content.getClientRects()).filter(rect => rect.height > 0 && rect.width > 0);
+      }
+      const fragment = fragments.find(rect => rect.top <= top && top <= rect.bottom);
+      if (fragment) { top = fragment.top; bottom = fragment.bottom; }
+    }
+    const clippedTop = Math.max(bounds.top, top);
+    const clippedBottom = Math.min(bounds.bottom, bottom);
+    if (clippedBottom <= clippedTop) return [];
+    if (clippedTop === marker.top + originY && clippedBottom === marker.top + originY + marker.height) return [marker];
+    return [new RectangleMarker(className, marker.left, clippedTop - originY, marker.width, clippedBottom - clippedTop)];
+  });
+}
+
 /**
  * Draw each selected document line independently. CodeMirror's standard
  * selection layer intentionally fills all space between the first and last
@@ -409,6 +444,7 @@ function createCompactSelectionDrawing() {
       class: 'markda-compactSelectionLayer',
       markers(editor) {
         const markers: RectangleMarker[] = [];
+        const originY = editor.scrollDOM.getBoundingClientRect().top - editor.scrollDOM.scrollTop * editor.scaleY;
         for (const range of editor.state.selection.ranges) {
           if (range.empty || range.to <= editor.viewport.from || range.from >= editor.viewport.to) continue;
           for (const visible of editor.visibleRanges) {
@@ -420,12 +456,12 @@ function createCompactSelectionDrawing() {
               const lineFrom = Math.max(from, line.from);
               const lineTo = Math.min(to, line.to);
               if (lineFrom < lineTo) {
-                markers.push(...RectangleMarker.forRange(
-                  editor, 'cm-selectionBackground', EditorSelection.range(lineFrom, lineTo),
+                markers.push(...compactLineMarkers(
+                  editor, lineFrom, originY, 'cm-selectionBackground', EditorSelection.range(lineFrom, lineTo),
                 ));
               } else if (to > line.to) {
-                markers.push(...RectangleMarker.forRange(
-                  editor, 'cm-selectionBackground markda-selected-line-break', EditorSelection.cursor(line.to),
+                markers.push(...compactLineMarkers(
+                  editor, lineFrom, originY, 'cm-selectionBackground markda-selected-line-break', EditorSelection.cursor(line.to),
                 ));
               }
               if (line.number === editor.state.doc.lines || line.to + 1 >= to) break;
@@ -3197,10 +3233,10 @@ class ImageWidget extends WidgetType {
 
 function commitImage(editor: EditorView, from: number, alt: string, source: string, title = ''): void {
   const line = editor.state.doc.lineAt(Math.min(from, editor.state.doc.length));
-  if (!/^\s*!\[[^\]]*\]\([^)]+\)\s*$/u.test(line.text)) return;
+  if (!standaloneImage(line.text)) return;
   const indentation = line.text.match(/^\s*/u)?.[0] ?? '';
   const safeAlt = alt.replaceAll(']', '\\]');
-  const safeSource = source.replaceAll(')', '\\)');
+  const safeSource = source.replace(/[\\()<>]/gu, '\\$&').replace(/\s/gu, c => encodeURIComponent(c));
   const safeTitle = title.replaceAll('"', '\\"');
   editor.dispatch({ changes: { from: line.from, to: line.to, insert: `${indentation}![${safeAlt}](${safeSource}${safeTitle ? ` "${safeTitle}"` : ''})` } });
 }
@@ -4365,7 +4401,7 @@ function selectionTouchesBlockCandidate(update: ViewUpdate): boolean {
 }
 
 function isBlockCandidateLine(line: string): boolean {
-  return line.includes('|') || /^\s*(?:```|~~~|\$\$\s*$|(?:[*_-]\s*){3,}|=+\s*$|!\[[^\]]*\]\([^)]+\)\s*$|>\s*(?:\[!|\*\*))/u.test(line);
+  return line.includes('|') || Boolean(standaloneImage(line)) || /^\s*(?:```|~~~|\$\$\s*$|(?:[*_-]\s*){3,}|=+\s*$|>\s*(?:\[!|\*\*))/u.test(line);
 }
 
 function isThematicBreakLine(state: EditorState, lineNumber: number): boolean {
@@ -4857,10 +4893,9 @@ function buildBlockDecorations(editor: EditorView): DecorationSet {
         processedUntil = end + 1;
         continue;
       }
-      const image = text.match(/^\s*!\[([^\]]*)\]\((<[^>]+>|(?:\\.|[^\s)])+)(?:\s+["']([^"']*)["'])?\)\s*$/u);
+      const image = standaloneImage(text);
       if (image) {
-        const source = (image[2] ?? '').replace(/^<|>$/gu, '');
-        decorations.push({ from: line.from, to: blockDecorationTo(editor.state, line.to), decoration: Decoration.replace({ widget: new ImageWidget(editor, line.from, image[1] ?? '', source, image[3] ?? ''), block: true }) });
+        decorations.push({ from: line.from, to: blockDecorationTo(editor.state, line.to), decoration: Decoration.replace({ widget: new ImageWidget(editor, line.from, image.label, image.href, image.title), block: true }) });
       }
       // GitHub Alert (Callout), with the older bold-label form retained for compatibility.
       const calloutMatch = text.match(/^>\s*(?:\[!(Note|Tip|Important|Warning|Caution)\]|\*\*(Note|Tip|Important|Warning|Caution)\*\*)\s*$/iu);
@@ -5077,28 +5112,28 @@ function addInlineDecorations(
       });
     }
   }
-  for (const match of text.matchAll(/!\[([^\]\n]*)\]\(([^)\n]+)\)/gu)) {
-    const start = lineFrom + (match.index ?? 0);
-    const end = start + match[0].length;
+  const inlineLinks = [...inlineDestinations(text)];
+  for (const item of inlineLinks) {
+    if (!item.image) continue;
+    const start = lineFrom + item.start;
+    const end = lineFrom + item.end;
     linkRanges.push({ start, end });
-    // A stand-alone image is owned by the richer block ImageWidget.
-    if (text.trim() === match[0]) continue;
-    const rawTarget = (match[2] ?? '').trim();
-    const source = rawTarget.match(/^<([^>]+)>/u)?.[1] ?? rawTarget.match(/^\S+/u)?.[0] ?? rawTarget;
+    if (text.trim() === text.slice(item.start, item.end)) continue; // Owned by ImageWidget.
+    const source = item.href;
     const expanded = selectionIntersects(selectionFrom, selectionTo, start, end);
     if (expanded) {
       addMetaDecoration(output, start, start + 2, true);
       output.push({
         from: start + 2,
-        to: start + 2 + (match[1]?.length ?? 0),
+        to: start + 2 + item.label.length,
         decoration: Decoration.mark({ class: 'markda-image-alt' }),
       });
-      addMetaDecoration(output, start + 2 + (match[1]?.length ?? 0), end, true);
+      addMetaDecoration(output, start + 2 + item.label.length, end, true);
     } else {
       output.push({
         from: start,
         to: end,
-        decoration: Decoration.replace({ widget: new InlineImageWidget(editor, start, match[1] ?? '', source) }),
+        decoration: Decoration.replace({ widget: new InlineImageWidget(editor, start, item.label, source) }),
       });
     }
   }
@@ -5176,15 +5211,14 @@ function addInlineDecorations(
       });
     }
   }
-  for (const match of text.matchAll(/\[([^\]\n]+)\]\(([^)\n]+)\)/gu)) {
-    const start = lineFrom + (match.index ?? 0);
-    const end = start + match[0].length;
-    if ((match.index ?? 0) > 0 && text[(match.index ?? 0) - 1] === '!') continue;
-    const rawHref = (match[2] ?? '').trim();
-    const href = rawHref.match(/^<([^>]+)>/u)?.[1] ?? rawHref.match(/^\S+/u)?.[0] ?? rawHref;
+  for (const item of inlineLinks) {
+    if (item.image || !item.label.length) continue;
+    const start = lineFrom + item.start;
+    const end = lineFrom + item.end;
+    const href = item.href;
     linkRanges.push({ start, end });
     const labelFrom = start + 1;
-    const labelTo = labelFrom + (match[1]?.length ?? 0);
+    const labelTo = labelFrom + item.label.length;
     const expanded = selectionIntersects(selectionFrom, selectionTo, start, end);
     addMetaDecoration(output, start, labelFrom, expanded);
     output.push({

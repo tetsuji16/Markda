@@ -3,6 +3,8 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   optimizeDeps: {
     include: [
+      'markdown-it/lib/helpers/parse_link_destination.mjs',
+      'markdown-it/lib/helpers/parse_link_title.mjs',
       'markdown-it-emoji',
       'markdown-it-emoji/lib/data/light.mjs',
       'markdown-it-emoji/lib/data/full.mjs',

@@ -54,15 +54,36 @@ describe('rendered Markdown selection geometry in Chromium', () => {
     const defaultLayer = view.dom.querySelector<HTMLElement>('.cm-selectionLayer')!;
     expect(getComputedStyle(defaultLayer).display).toBe('none');
 
-    const selectedRects = Array.from(
-      view.dom.querySelectorAll<HTMLElement>('.markda-compactSelectionLayer .cm-selectionBackground'),
-    ).map((element) => element.getBoundingClientRect());
-    const tallestRenderedLine = Math.max(
-      ...Array.from(view.dom.querySelectorAll<HTMLElement>('.cm-line'))
-        .map((element) => element.getBoundingClientRect().height),
-    );
-    expect(selectedRects.length).toBeGreaterThan(4);
-    expect(Math.max(...selectedRects.map((rect) => rect.height)))
-      .toBeLessThanOrEqual(tallestRenderedLine + 1);
+    const selectedRects = () => [...view.dom.querySelectorAll<HTMLElement>(
+      '.markda-compactSelectionLayer .cm-selectionBackground',
+    )].map(element => element.getBoundingClientRect());
+    const lines = () => [...view.contentDOM.querySelectorAll<HTMLElement>('.cm-line')].map(line => line.getBoundingClientRect());
+    const assertSelectedRows = () => {
+      const boxes = selectedRects().filter(rect => rect.width > 0);
+      const rows = lines();
+      expect(rows).toHaveLength(8);
+      // Comparing maxima can hide a short selection crossing a row boundary,
+      // or zero-height selections over a line with hidden Markdown delimiters.
+      for (const row of rows) {
+        const matches = boxes.filter(rect => rect.bottom >= row.top + 1 && rect.top <= row.bottom - 1);
+        expect(matches.length).toBeGreaterThan(0);
+        for (const rect of matches) {
+          expect(rect.height).toBeGreaterThan(0);
+          expect(rect.top).toBeGreaterThanOrEqual(row.top - 1);
+          expect(rect.bottom).toBeLessThanOrEqual(row.bottom + 1);
+        }
+      }
+    };
+    assertSelectedRows();
+
+    // Reversing direction and scrolling cannot change the row that owns a box.
+    view.scrollDOM.style.height = '130px';
+    view.scrollDOM.style.maxHeight = '130px';
+    view.dispatch({ selection: { anchor: text.indexOf('Table') + 3, head: 2 } });
+    view.scrollDOM.scrollTop = 40;
+    view.requestMeasure();
+    await settle();
+    expect(view.scrollDOM.scrollTop).toBeGreaterThan(0);
+    assertSelectedRows();
   });
 });
