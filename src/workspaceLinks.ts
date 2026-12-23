@@ -38,8 +38,15 @@ function excluded(text: string): boolean[] {
   offset = 0;
 
   // Parser maps include fences and indented blocks nested in blockquotes and lists.
+  const inlineBoundaries = new Set<number>();
   const tokens = linkParser.parse(text, {});
   for (const token of tokens) {
+    // Markdown code spans can cross lines within one inline block, never
+    // between separate paragraphs, headings, or list items.
+    if (token.type === 'inline' && token.map) {
+      inlineBoundaries.add(offsets[token.map[0]]!);
+      inlineBoundaries.add(offsets[token.map[1]] ?? text.length);
+    }
     if ((token.type !== 'fence' && token.type !== 'code_block') || !token.map) continue;
     const from = offsets[token.map[0]];
     const lastLine = token.map[1] - 1;
@@ -77,7 +84,7 @@ function excluded(text: string): boolean[] {
       while (text[i + size] === '`') size++;
       let close = i + size;
       let match = -1;
-      while (close < text.length) {
+      while (close < text.length && !inlineBoundaries.has(close)) {
         if (mask[close]) { close++; continue; }
         if (text[close] !== '`') { close++; continue; }
         let run = 1;
@@ -190,6 +197,7 @@ export function extractLocalLinks(text: string): LinkRange[] {
 }
 
 function pathApi(value: string): typeof path.posix {
+  if (value.startsWith('/')) return path.posix; // A backslash can be a literal POSIX filename character.
   return /^[A-Za-z]:[\\/]/u.test(value) || value.includes('\\') ? path.win32 : path.posix;
 }
 
@@ -208,14 +216,15 @@ function applyRename(value: string, renames: PathRename[], api: typeof path.posi
   const resolved = canonical(value, api);
   const fold = (item: string) => caseInsensitive ? item.toLowerCase() : item;
   const key = fold(resolved);
+  const stripSeparator = (item: string) => item.endsWith(api.sep) ? item.slice(0, -1) : item;
   const candidates = renames
     .map(rename => ({ oldPath: canonical(rename.oldPath, api), newPath: canonical(rename.newPath, api) }))
-    .filter(rename => key === fold(rename.oldPath) || key.startsWith(fold(rename.oldPath).replace(/[\\/]$/u, '') + api.sep))
+    .filter(rename => key === fold(rename.oldPath) || key.startsWith(stripSeparator(fold(rename.oldPath)) + api.sep))
     .sort((a, b) => b.oldPath.length - a.oldPath.length);
   const match = candidates[0];
   if (!match) return resolved;
-  const rest = resolved.slice(match.oldPath.replace(/[\\/]$/u, '').length);
-  return api.normalize(match.newPath.replace(/[\\/]$/u, '') + rest);
+  const rest = resolved.slice(stripSeparator(match.oldPath).length);
+  return api.normalize(stripSeparator(match.newPath) + rest);
 }
 
 /** Rewrites relative links affected by file/folder renames, including a move of the source document. */
@@ -238,13 +247,13 @@ export function renameLinkEdits(text: string, sourcePath: string, renames: PathR
     const absoluteTarget = api.isAbsolute(target.path) ? canonical(target.path, api) : canonical(api.resolve(oldDir, target.path), api);
     const movedTarget = applyRename(absoluteTarget, renames, api, caseInsensitive);
     if (absoluteTarget === movedTarget && oldDir === newDir) continue;
-    const replacement = api.relative(newDir, movedTarget).replace(/\\/gu, '/');
+    const replacement = api.relative(newDir, movedTarget).split(api.sep).join('/');
     const relativeWithPrefix = pathPart.startsWith('./') && !replacement.startsWith('../') && replacement !== '.'
       ? `./${replacement}`
       : replacement;
     // Keep the link's own spelling: names written as readable text stay
     // readable, and links already written percent-encoded stay that way.
-    const insert = `${encodeLinkPath(pathPart.startsWith('/') ? movedTarget.replace(/\\/gu, '/') : relativeWithPrefix, hasPercentEncodedText(pathPart))}${suffix}`;
+    const insert = `${encodeLinkPath(pathPart.startsWith('/') ? movedTarget.split(api.sep).join('/') : relativeWithPrefix, hasPercentEncodedText(pathPart))}${suffix}`;
     // Preserve backslash escaping for destinations that used escaped punctuation.
     const escapedInsert = rawHref.includes('\\(') ? insert.replace(/\(/gu, '\\(').replace(/\)/gu, '\\)') : insert;
     if (escapedInsert === rawHref) continue;

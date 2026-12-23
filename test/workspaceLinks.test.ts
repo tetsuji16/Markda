@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import MarkdownIt from 'markdown-it';
 import { extractLocalLinks, renameLinkEdits } from '../src/workspaceLinks';
 
 describe('workspace Markdown links', () => {
@@ -46,6 +47,17 @@ describe('workspace Markdown links', () => {
   it('extracts anchor links, accepts inline titles, and ignores multiline code spans', () => {
     const text = '[same](#part) [title](local.md "a title") [multi](local.md\n\'title\')\n``code\n[x](hidden.md)\ncode`` [visible](shown.md)';
     expect(extractLocalLinks(text).map(link => link.href)).toEqual(['#part', 'local.md', 'local.md', 'shown.md']);
+  });
+
+  it.each(['\n\n', '\n# ', '\n- '])('does not hide links across a Markdown block boundary %j', (separator) => {
+    const text = "A lone `" + separator + "[design](draft.md) and another lone `";
+    const renderer = new MarkdownIt();
+    expect(renderer.render(text)).toContain('href="draft.md"');
+    expect(extractLocalLinks(text).map(link => link.href)).toEqual(['draft.md']);
+    const [edit] = renameLinkEdits(text, '/docs/source.md', [{ oldPath: '/docs/draft.md', newPath: '/docs/final.md' }]);
+    expect(edit).toBeDefined();
+    const updated = text.slice(0, edit!.from) + edit!.insert + text.slice(edit!.to);
+    expect(renderer.render(updated)).toContain('href="final.md"');
   });
 
   it('updates relative links when only the source document moves', () => {
