@@ -2,6 +2,14 @@
 
 All notable changes to Markda are documented in this file.
 
+## 0.1.50 - 2026-12-23
+
+- The view no longer jumps to another part of the document a moment after typing
+  in a long table, code block, or callout whose top is scrolled out of sight.
+  The jump could also take the caret away.
+- A new last line in a code block is shown right away, and text entered on it
+  with an input method such as Japanese no longer replaces the line break.
+
 ## 0.1.49 - 2026-12-23
 
 - The caret no longer disappears a moment after typing in a table cell, code
