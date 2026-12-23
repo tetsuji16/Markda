@@ -2,6 +2,19 @@
 
 All notable changes to Markda are documented in this file.
 
+## 0.1.49 - 2026-12-23
+
+- The caret no longer disappears a moment after typing in a table cell, code
+  block, callout, footnote, HTML block, or formula. These blocks were rebuilt
+  after each edit, which dropped the caret.
+- The caret stays on its text when a formatter, trimming on save, or another
+  editor changes the document. It used to stay at the same character count and
+  could land on another line.
+- Clicking elsewhere right after typing in a table or code block puts the caret
+  where you clicked.
+- Text typed while the document is being saved or changed outside the editor is
+  kept when the two changes are in different places.
+
 ## 0.1.48 - 2026-12-15
 
 - Link checks accept anchors written as raw HTML, such as `<a id="setup"></a>`

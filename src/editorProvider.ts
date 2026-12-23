@@ -197,7 +197,7 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
   private async applyEdit(view: EditorView, baseVersion: number, transactionId: string, changes: readonly TextChange[]): Promise<void> {
     await this.exclusive(async () => {
       if (baseVersion !== view.document.version || !areValidTextChanges(changes, view.document.getText().length)) {
-        this.resync(view);
+        this.resync(view, transactionId);
         return;
       }
       const edit = new vscode.WorkspaceEdit();
@@ -207,7 +207,7 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
       }
       this.applying = { view, transactionId, baseVersion, changes };
       try {
-        if (!await vscode.workspace.applyEdit(edit)) this.resync(view);
+        if (!await vscode.workspace.applyEdit(edit)) this.resync(view, transactionId);
       } finally {
         this.applying = undefined;
       }
@@ -544,8 +544,12 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
     this.post(view, { type: 'configurationChanged', settings: getEditorSettings(view.document.uri, this.themeMode) });
   }
 
-  private resync(view: EditorView): void {
-    this.post(view, { type: 'documentChanged', version: view.document.version, text: view.document.getText() });
+  /** Sends the whole document. `rejectedTransactionId` names the edit that could not be applied. */
+  private resync(view: EditorView, rejectedTransactionId?: string): void {
+    this.post(view, {
+      type: 'documentChanged', version: view.document.version, text: view.document.getText(),
+      ...(rejectedTransactionId ? { rejectedTransactionId } : {}),
+    });
   }
 
   private initializationMessage(view: EditorView): Extract<HostToEditorMessage, { type: 'initialize' }> {
