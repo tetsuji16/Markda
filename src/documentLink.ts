@@ -60,14 +60,25 @@ export function opensInMarkdaByDefault(value: string): boolean {
  * white space, `%`, `#`, `?`, angle brackets, and control characters), so
  * names in Japanese or any other script stay readable in the source. With
  * `encodeAll`, every segment is fully percent-encoded instead, which keeps the
- * style of a link that was already written that way.
+ * style of a link that was already written that way. Parentheses that cannot
+ * form balanced Markdown delimiters are encoded even in readable paths.
  */
 export function encodeLinkPath(value: string, encodeAll = false): string {
+  // encodeURIComponent leaves parentheses literal; an unmatched one either
+  // truncates the rendered destination or makes the entire link plain text.
+  let depth = 0;
+  for (const ch of value) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    // markdown-it rejects nesting beyond 32 even when all parentheses match.
+    if (depth < 0 || depth > 32) break;
+  }
   return value.split('/').map((segment, index) => {
     if (index === 0 && (segment === '..' || segment === '.' || /^[A-Za-z]:$/u.test(segment))) return segment;
-    return encodeAll
+    const encoded = encodeAll
       ? encodeURIComponent(segment)
-      : segment.replace(/[\s%#?<>\u0000-\u001f\u007f]/gu, (character) => encodeURIComponent(character));
+      : segment.replace(/[\s%#?:<>&\\\u0000-\u001f\u007f]/gu, (character) => encodeURIComponent(character));
+    return depth === 0 ? encoded : encoded.replace(/[()]/gu, ch => ch === '(' ? '%28' : '%29');
   }).join('/');
 }
 

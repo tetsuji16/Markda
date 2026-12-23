@@ -15,6 +15,8 @@ vi.mock('vscode', () => ({
   window: { showQuickPick: mocks.showQuickPick },
 }));
 vi.mock('node:fs/promises', () => ({ realpath: mocks.realpath }));
+import MarkdownIt from 'markdown-it';
+import { parseDocumentLink } from '../src/documentLink.js';
 import { LinkService } from '../src/linkService.js';
 function document(text: string, fsPath = '/workspace/a.md') {
   return { uri: { fsPath, scheme: 'file', toString: () => `file://${fsPath}` }, version: 1, getText: () => text, positionAt: (offset: number) => ({ line: text.slice(0, offset).split('\n').length - 1, character: offset }) };
@@ -60,6 +62,23 @@ describe('workspace link integration', () => {
     const edit = await service.prepareRename([{ oldUri: document('', '/workspace/b.md').uri, newUri: document('', '/workspace/c.md').uri }] as never);
     expect(mocks.showQuickPick.mock.calls[0]?.[0][0].description).toBe('b.md#present → c.md#present');
     expect((edit as unknown as {entries: unknown[]}).entries).toHaveLength(1);
+    service.dispose();
+  });
+  it.each(['計画).md', '設計(.md', '資料)(.md', '('.repeat(33) + ')'.repeat(33) + '.md', '日本\\(版).md', 'A&amp;B.md', 'a:b.md'])('keeps the full destination after renaming to %s', async (name) => {
+    const source = '[draft](b.md#section "notes")';
+    const doc = document(source);
+    mocks.findFiles.mockResolvedValue([doc.uri]); mocks.openTextDocument.mockResolvedValue(doc);
+    mocks.showQuickPick.mockImplementation(async (items) => items);
+    const service = new LinkService();
+    const edit = await service.prepareRename([{ oldUri: document('', '/workspace/b.md').uri, newUri: document('', '/workspace/' + name).uri }] as never);
+    const { entries } = edit as unknown as { entries: [unknown, { start: { character: number }; end: { character: number } }, string][] };
+    expect(entries).toHaveLength(1);
+    const [, range, replacement] = entries[0]!;
+    const updated = source.slice(0, range.start.character) + replacement + source.slice(range.end.character);
+    const link = new MarkdownIt().parseInline(updated, {})[0]?.children?.find(token => token.type === 'link_open');
+    expect(decodeURIComponent(link?.attrGet('href') ?? '')).toBe(name + '#section');
+    expect(parseDocumentLink(link?.attrGet('href') ?? '')).toEqual({ kind: 'local', path: name, fragment: 'section' });
+    expect(link?.attrGet('title')).toBe('notes');
     service.dispose();
   });
   it('does not overwrite documents changed during rename review', async () => {

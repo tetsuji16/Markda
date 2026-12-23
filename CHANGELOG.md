@@ -2,6 +2,18 @@
 
 All notable changes to Markda are documented in this file.
 
+## 0.1.51 - 2026-12-24
+
+- Renaming a linked file now preserves links and images even when its name
+  contains unmatched parentheses or characters Markdown might otherwise
+  interpret as part of a link.
+- Backlinks, broken-link checks, and rename updates no longer miss real links
+  when an unmatched backtick appears in a different Markdown block.
+- The live editor shows the same link and image destinations as the preview
+  when a file name contains balanced parentheses.
+- Multi-line selections remain visible across headings and adjacent text
+  instead of disappearing on individual lines.
+
 ## 0.1.50 - 2026-12-23
 
 - The view no longer jumps to another part of the document a moment after typing
