@@ -1,6 +1,6 @@
 /// <reference types="@vitest/browser/providers/playwright" />
 
-import { userEvent } from '@vitest/browser/context';
+import { cdp, userEvent } from '@vitest/browser/context';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EditorToHostMessage, HostToEditorMessage } from '../src/protocol.js';
 
@@ -244,5 +244,55 @@ describe('caret stays on its text when the document changes around it', () => {
     await wait(200);
     expect(view.state.doc.toString()).toContain('long text');
     expect(view.state.sliceDoc(view.state.selection.main.head)).toBe('paragraph');
+  });
+});
+
+describe('the view does not scroll away after typing', () => {
+  const filler = (count: number) => Array.from({ length: count }, (_, index) => `Paragraph ${index}`).join('\n\n');
+  const codeLines = Array.from({ length: 30 }, (_, index) => `line ${index}`).join('\n');
+  const rows = Array.from({ length: 30 }, (_, index) => `| cell ${index} | b |`).join('\n');
+  it.each([
+    ['code block', `\`\`\`js\n${codeLines}\n\`\`\``, '.markda-fenced-code', '.markda-fenced-code code'],
+    ['table', `| a | b |\n| --- | --- |\n${rows}`, '.markda-live-table-wrap', '[data-table-row="28"]'],
+    ['callout', `> [!NOTE]\n${codeLines.replace(/^/gmu, '> ')}`, '.markda-callout', '.markda-callout-content'],
+  ])('%s that starts above the visible area', async (_name, source, block, selector) => {
+    await open(`${filler(20)}\n\n${source}\n\n${filler(40)}`);
+    view.dispatch({ effects: (await import('@codemirror/view')).EditorView.scrollIntoView(view.state.doc.toString().indexOf(source), { y: 'start' }) });
+    await wait(200);
+    const scroller = view.scrollDOM;
+    const element = view.dom.querySelector<HTMLElement>(selector)!;
+    element.focus({ preventScroll: true });
+    window.getSelection()!.selectAllChildren(element);
+    window.getSelection()!.collapseToEnd();
+    await wait(200);
+    const blockElement = view.dom.querySelector<HTMLElement>(block)!;
+    scroller.scrollTop += blockElement.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top - 150;
+    await wait(200);
+    expect(blockElement.getBoundingClientRect().top).toBeLessThan(scroller.getBoundingClientRect().top - 200);
+    const before = scroller.scrollTop;
+    for (const character of 'xyz') {
+      await userEvent.keyboard(character);
+      await wait(200);
+      expect(Math.abs(scroller.scrollTop - before)).toBeLessThanOrEqual(2);
+    }
+    expect(document.activeElement).toBe(element);
+  });
+
+  it('keeps a new last line of a code block when Japanese input follows', async () => {
+    await open('intro\n\n```js\nlet a\n```\n\nend');
+    const code = view.dom.querySelector<HTMLElement>('.markda-fenced-code code')!;
+    code.focus();
+    window.getSelection()!.selectAllChildren(code);
+    window.getSelection()!.collapseToEnd();
+    await userEvent.keyboard('{Enter}');
+    await wait(150);
+    const session = cdp() as unknown as { send(method: string, parameters: object): Promise<unknown> };
+    for (const text of ['k', 'か', 'かん']) {
+      await session.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+      await wait(120);
+    }
+    await session.send('Input.insertText', { text: '漢' });
+    await wait(200);
+    expect(view.state.doc.toString()).toBe('intro\n\n```js\nlet a\n漢\n```\n\nend');
   });
 });

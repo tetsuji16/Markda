@@ -7,7 +7,7 @@ import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { Annotation, ChangeSet, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction } from '@codemirror/state';
 import {
   Decoration, drawSelection, EditorView, highlightActiveLine, keymap, layer, RectangleMarker, ViewPlugin, WidgetType,
-  type DecorationSet, type ViewUpdate,
+  type DecorationSet, type ViewUpdate, type BlockInfo,
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 import DOMPurify from 'dompurify';
@@ -796,6 +796,9 @@ function followActiveBlock(update: ViewUpdate): void {
 }
 
 function onEditorUpdate(update: ViewUpdate): void {
+  // Only an update without transactions follows a measurement. During others,
+  // heights can still be estimates.
+  if (!update.transactions.length) recordBlockHeights(update.view);
   if (update.docChanged && pointerAnchor !== undefined) pointerAnchor = update.changes.mapPos(pointerAnchor);
   if (update.docChanged && update.transactions.some((transaction) => transaction.annotation(externalUpdate))) followActiveBlock(update);
   if (update.docChanged && !update.transactions.some((transaction) => transaction.annotation(externalUpdate))) {
@@ -1499,6 +1502,15 @@ function insertTextIntoEditable(editable: HTMLElement, value: string): void {
   const range = selection.getRangeAt(0);
   if (!editable.contains(range.commonAncestorContainer)) return;
   range.deleteContents();
+  if (value === '\n' && editable.matches('code')) {
+    // A browser does not show a line break at the very end of the text, so the
+    // caret would stay on the old line and the next input would replace the
+    // break. A second one keeps the new line visible; it is not written.
+    const rest = document.createRange();
+    rest.selectNodeContents(editable);
+    rest.setStart(range.endContainer, range.endOffset);
+    if (!rest.toString()) range.insertNode(document.createTextNode('\n'));
+  }
   const textNode = document.createTextNode(value);
   range.insertNode(textNode);
   range.setStartAfter(textNode);
@@ -3564,7 +3576,7 @@ function commitIndentedCode(editor: EditorView, from: number, source: string): v
   while (endLine > opening.number && !editor.state.doc.line(endLine).text) endLine--;
   const to = editor.state.doc.line(endLine).to;
   const eol = editor.state.doc.toString().match(/\r\n|\r|\n/u)?.[0] ?? '\n';
-  const replacement = source.replace(/\r\n?/gu, '\n').split('\n')
+  const replacement = source.replace(/\r\n?/gu, '\n').replace(/\n+$/u, '').split('\n')
     .map((line) => line ? `    ${line}` : '')
     .join(eol);
   replaceSource(editor, opening.from, to, replacement);
@@ -4531,9 +4543,11 @@ class SelectableBlockWidget extends WidgetType {
   private outdated = false;
 
   constructor(
-    private readonly inner: WidgetType,
+    readonly inner: WidgetType,
     private readonly sourceFrom: number,
     private readonly sourceTo: number,
+    /** Last height on screen, including the space above; -1 while unknown. */
+    public height = -1,
   ) { super(); }
 
   toDOM(editor: EditorView): HTMLElement {
@@ -4571,11 +4585,27 @@ class SelectableBlockWidget extends WidgetType {
     updateBlockSelectionElement(dom, editor.state.selection.main);
   }
 
-  get estimatedHeight(): number { return this.inner.estimatedHeight; }
+  /**
+   * An edit in a block discards its measured height, and the refresh that follows
+   * comes before the next measurement. If the block then counted as one line, the
+   * editor would scroll by the difference and take the caret off the screen.
+   */
+  get estimatedHeight(): number { return this.height >= 0 ? this.height : this.inner.estimatedHeight; }
   get lineBreaks(): number { return this.inner.lineBreaks; }
   ignoreEvent(event: Event): boolean { return this.inner.ignoreEvent(event); }
   coordsAt(dom: HTMLElement, pos: number, side: number) { return this.inner.coordsAt(dom, pos, side); }
   destroy(dom: HTMLElement): void { (blockWidgetOwners.get(dom) ?? this.inner).destroy(dom); }
+}
+
+/** Remembers the measured height of every block on screen. */
+function recordBlockHeights(editor: EditorView): void {
+  for (const line of editor.viewportLineBlocks) {
+    let space = 0;
+    for (const block of Array.isArray(line.type) ? line.type as readonly BlockInfo[] : [line]) {
+      if (block.widget instanceof SelectableBlockWidget) block.widget.height = space + block.height;
+      space = block.widget || block.length ? 0 : space + block.height;
+    }
+  }
 }
 
 function createBlockSelectionHighlightPlugin() {
@@ -4865,9 +4895,14 @@ function buildBlockDecorations(editor: EditorView): DecorationSet {
     });
   }
   if (decorations.length === 0) return Decoration.none;
+  const known = new Map<number, SelectableBlockWidget>();
+  for (const cursor = editor.state.field(blockDecorationsField).iter(); cursor.value; cursor.next()) {
+    const widget: unknown = cursor.value.spec.widget;
+    if (widget instanceof SelectableBlockWidget) known.set(cursor.from, widget);
+  }
   return Decoration.set(decorations.map((item) => {
     const to = item.to ?? item.from;
-    return selectableBlockDecoration(editor, item.from, to, item.decoration).range(item.from, to);
+    return selectableBlockDecoration(editor, item.from, to, item.decoration, known.get(item.from)).range(item.from, to);
   }), true);
 }
 
@@ -4876,14 +4911,16 @@ function selectableBlockDecoration(
   from: number,
   to: number,
   decoration: Decoration,
+  previous?: SelectableBlockWidget,
 ): Decoration {
   if (!decoration.spec.block || !decoration.spec.widget || to <= from) return decoration;
   // Block replacements include the following line break for layout. Selecting
   // only that character does not select the rendered object.
   const sourceTo = editor.state.sliceDoc(to - 1, to) === '\n' ? to - 1 : to;
+  const widget = decoration.spec.widget as WidgetType;
   return Decoration.replace({
     ...decoration.spec,
-    widget: new SelectableBlockWidget(decoration.spec.widget as WidgetType, from, sourceTo),
+    widget: new SelectableBlockWidget(widget, from, sourceTo, previous?.inner.constructor === widget.constructor ? previous.height : -1),
   });
 }
 
