@@ -28,7 +28,7 @@ import {
   collectMathReferences, headingAnchors, htmlAnchors, inlineMathEnd, inlineMathRanges, installDocumentFeatures, normalizeMathBlocks, prepareMathExpression,
 } from '../markdownFeatures.js';
 import { analyzeDocument, getStatistics } from '../statistics.js';
-import { findMinimalChange, mergeBlockEdit, rebaseLocalChange } from '../textChange.js';
+import { findMinimalChange, findTextChanges, mergeBlockEdit, rebaseLocalChanges } from '../textChange.js';
 import { enMessages, formatMessage } from '../locales/core.js';
 import type { MessageKey } from '../locales/core.js';
 import {
@@ -120,14 +120,11 @@ let cachedDocumentStatistics: DocumentStatistics = {
 let cachedDocumentHeadings: Heading[] = [];
 let cachedTable: MarkdownTable | undefined;
 const displayMathFocusRanges = new WeakMap<EditorState['doc'], readonly { from: number; to: number }[]>();
-let activeTableFrom: number | undefined;
+/** Start of the block whose own editor has the focus. Its DOM must survive its own edits. */
+let activeBlockFrom: number | undefined;
+/** The widget whose event handlers are attached to a block's DOM. */
+const blockWidgetOwners = new WeakMap<HTMLElement, WidgetType & { moveTo?(from: number): void }>();
 let activeLiveTableCursor: { from: number; row: number; column: number } | undefined;
-let activeCodeFrom: number | undefined;
-let activeImageFrom: number | undefined;
-let activeMathFrom: number | undefined;
-let activeCalloutFrom: number | undefined;
-let activeHtmlFrom: number | undefined;
-let activeFrontMatterFrom: number | undefined;
 let currentDiagnostics: readonly EditorDiagnostic[] = [];
 let linkDialogSelection: { from: number; to: number } | undefined;
 let mathReferenceCache: { source: string; references: ReturnType<typeof collectMathReferences> } | undefined;
@@ -287,7 +284,7 @@ const tableDialog = document.querySelector<HTMLDialogElement>('#table-dialog')!;
 const linkDialog = document.querySelector<HTMLDialogElement>('#link-dialog')!;
 const editorToolbar = document.querySelector<HTMLElement>('#editor-toolbar')!;
 editorToolbar.addEventListener('focusin', () => {
-  activeTableFrom = undefined;
+  activeBlockFrom = undefined;
   activeLiveTableCursor = undefined;
   setTableToolbarVisible(false);
 });
@@ -676,6 +673,10 @@ function onHostMessage(message: HostToEditorMessage): void {
       applySettings(true);
       return;
     case 'documentChanged':
+      // The host refused an edit that was already replaced by a newer one based
+      // on this same version. The newer edit is still on its way.
+      if ('text' in message && message.rejectedTransactionId && inFlightTransaction
+        && message.rejectedTransactionId !== inFlightTransaction && message.version === documentVersion) return;
       documentVersion = message.version;
       if (message.sourceTransactionId && message.sourceTransactionId === inFlightTransaction) {
         syncedText = applyTextChanges(syncedText, inFlightChanges ?? []);
@@ -690,8 +691,11 @@ function onHostMessage(message: HostToEditorMessage): void {
         // Local input that was not yet acknowledged is rebased onto the
         // authoritative text when the two edits do not overlap, instead of
         // being discarded together with the stale local state.
+        // The host may be reporting what this editor sent (for example the unsent
+        // tail written by a save). Then only later typing is still local.
+        const sentText = normalizeDocumentText(applyTextChanges(syncedText, inFlightChanges ?? []));
         const rebased = hadLocalEdits && localText !== remoteText
-          ? rebaseLocalChange(normalizeDocumentText(syncedText), localText, remoteText)
+          ? rebaseLocalChanges(sentText === remoteText ? remoteText : normalizeDocumentText(syncedText), localText, remoteText)
           : undefined;
         syncedText = message.text;
         inFlightTransaction = undefined;
@@ -701,14 +705,14 @@ function onHostMessage(message: HostToEditorMessage): void {
         pendingLineSeparator = undefined;
         if (rebased) {
           lineSeparator = documentLineSeparator(message.text);
-          if (rebased.remote.from !== rebased.remote.to || rebased.remote.insert) {
+          if (rebased.remote.length) {
             view.dispatch({
               changes: rebased.remote,
               annotations: [externalUpdate.of(true), Transaction.addToHistory.of(false)],
             });
           }
-          if (rebased.local.from !== rebased.local.to || rebased.local.insert) {
-            pendingChanges = ChangeSet.of([rebased.local], remoteText.length);
+          if (rebased.local.length) {
+            pendingChanges = ChangeSet.of(rebased.local, remoteText.length);
             pendingBaseText = remoteText;
             pendingLineSeparator = lineSeparator;
             setSyncState('pending');
@@ -769,7 +773,31 @@ function openMarkdaSearchPanel(editor: EditorView): boolean {
   return opened;
 }
 
+/**
+ * An outside change moved or rewrote the block that is being edited. When the
+ * change is elsewhere, tell the block its new position so it keeps its DOM and
+ * caret. When it is in the block itself, let the block be rebuilt.
+ */
+function followActiveBlock(update: ViewUpdate): void {
+  if (activeBlockFrom === undefined) return;
+  const element = document.activeElement?.closest<HTMLElement>('.markda-selectable-block');
+  const owner = element ? blockWidgetOwners.get(element) : undefined;
+  const from = activeBlockFrom;
+  const to = Number(element?.dataset.markdaSourceTo);
+  const moved = update.changes.mapPos(from, 1);
+  if (!owner?.moveTo || update.changes.touchesRange(from, to)) {
+    activeBlockFrom = undefined;
+    return;
+  }
+  if (moved === from) return;
+  if (activeLiveTableCursor?.from === from) activeLiveTableCursor = { ...activeLiveTableCursor, from: moved };
+  owner.moveTo(moved);
+  activeBlockFrom = moved;
+}
+
 function onEditorUpdate(update: ViewUpdate): void {
+  if (update.docChanged && pointerAnchor !== undefined) pointerAnchor = update.changes.mapPos(pointerAnchor);
+  if (update.docChanged && update.transactions.some((transaction) => transaction.annotation(externalUpdate))) followActiveBlock(update);
   if (update.docChanged && !update.transactions.some((transaction) => transaction.annotation(externalUpdate))) {
     if (pendingChanges) {
       pendingChanges = pendingChanges.compose(update.changes);
@@ -902,6 +930,12 @@ function synchronizeAndSave(): void {
   pendingBaseText = undefined;
   pendingLineSeparator = undefined;
   suppressStateUntil = performance.now() + 250;
+  if (text !== expectedText) {
+    // The host answers a save that carries a tail with the whole text. Hold
+    // later typing until then, so that it is not sent against an older version.
+    inFlightTransaction = `save:${crypto.randomUUID()}`;
+    inFlightChanges = [findMinimalChange(syncedText, text)];
+  }
   vscode.postMessage({ type: 'save', uri: documentUri, expectedText, text });
 }
 
@@ -910,11 +944,10 @@ function replaceDocument(text: string): boolean {
   const normalizedText = normalizeDocumentText(text);
   lineSeparator = documentLineSeparator(text);
   if (currentText === normalizedText) return false;
-  const position = Math.min(view.state.selection.main.head, normalizedText.length);
-  const change = findMinimalChange(currentText, normalizedText);
   view.dispatch({
-    changes: change,
-    selection: EditorSelection.cursor(position),
+    // Change only the lines that differ. CodeMirror then moves the selection
+    // along with its text instead of leaving it at an old character count.
+    changes: findTextChanges(currentText, normalizedText),
     // Host-side edits belong to VS Code's document history. Mapping them
     // through the local history keeps old positions valid without making
     // Ctrl+Z revert somebody else's edit as though it were local typing.
@@ -1951,7 +1984,7 @@ function replaceLiveTable(
   source: string, original: MarkdownTable, updated: MarkdownTable, row: number, column: number,
 ): void {
   const eol = source.includes('\r\n') ? '\r\n' : source.includes('\r') ? '\r' : '\n';
-  activeTableFrom = undefined;
+  activeBlockFrom = undefined;
   activeLiveTableCursor = { from: original.from, row, column };
   view.dispatch({ changes: { from: original.from, to: original.to, insert: serializeMarkdownTable(updated, eol) } });
   requestAnimationFrame(() => {
@@ -2552,7 +2585,8 @@ class FrontMatterWidget extends WidgetType {
           input.value = pair.value === null ? '' : String(pair.value.value ?? '');
           input.addEventListener('change', () => {
             yaml.set(key, yamlApi.parse(input.value));
-            commitFrontMatter(this.editor, this.from, String(yaml).trimEnd());
+            sourceEditor.value = String(yaml).trimEnd();
+            commitFrontMatter(this.editor, this.from, sourceEditor.value);
           });
           row.append(label, input);
         } else {
@@ -2577,15 +2611,16 @@ class FrontMatterWidget extends WidgetType {
       fields.append(message);
       sourceEditor.hidden = false;
     });
+    keepBlockWhileFocused(fields, () => this.from);
     toggle.addEventListener('click', () => {
       sourceEditor.hidden = !sourceEditor.hidden;
       fields.hidden = !sourceEditor.hidden;
       toggle.textContent = sourceEditor.hidden ? t('editYaml') : t('showYamlFields');
       if (!sourceEditor.hidden) sourceEditor.focus();
     });
-    sourceEditor.addEventListener('focus', () => { activeFrontMatterFrom = this.from; });
+    sourceEditor.addEventListener('focus', () => { activeBlockFrom = this.from; });
     sourceEditor.addEventListener('blur', () => {
-      if (activeFrontMatterFrom === this.from) activeFrontMatterFrom = undefined;
+      if (activeBlockFrom === this.from && !keepsFocus(sourceEditor)) activeBlockFrom = undefined;
       requestLivePreviewRefresh(this.editor);
     });
     container.append(header, fields, sourceEditor);
@@ -2594,7 +2629,7 @@ class FrontMatterWidget extends WidgetType {
 
   ignoreEvent(): boolean { return true; }
   eq(other: FrontMatterWidget): boolean {
-    return other.from === this.from && (activeFrontMatterFrom === this.from
+    return other.from === this.from && (activeBlockFrom === this.from
       || (other.to === this.to && other.source === this.source));
   }
 }
@@ -2612,7 +2647,7 @@ function commitFrontMatter(editor: EditorView, from: number, yaml: string): void
   const to = editor.state.doc.line(endLine).to;
   const eol = editor.state.doc.toString().match(/\r\n|\r|\n/u)?.[0] ?? '\n';
   const replacement = `---${eol}${yaml.replace(/\r\n?|\n/gu, eol).trim()}${eol}---`;
-  if (editor.state.sliceDoc(from, to) !== replacement) editor.dispatch({ changes: { from, to, insert: replacement } });
+  replaceSource(editor, from, to, replacement);
 }
 
 class ThematicBreakWidget extends WidgetType {
@@ -2643,6 +2678,31 @@ function prepareLiveMath(source: string, displayMode: boolean): string {
     mathReferenceCache = { source: documentSource, references: collectMathReferences(documentSource) };
   }
   return prepareMathExpression(source, mathReferenceCache.references, displayMode);
+}
+
+/**
+ * A blur event also fires when the whole window loses the focus. The element
+ * then stays the active one and gets the caret back when the window does.
+ */
+function keepsFocus(element: HTMLElement): boolean {
+  return document.activeElement === element;
+}
+
+/** Keeps a block's inputs in place while the user moves between them. */
+function keepBlockWhileFocused(container: HTMLElement, from: () => number): void {
+  container.addEventListener('focusin', () => { activeBlockFrom = from(); });
+  container.addEventListener('focusout', (event) => {
+    if (keepsFocus(event.target as HTMLElement)
+      || (event.relatedTarget instanceof Node && container.contains(event.relatedTarget))) return;
+    if (activeBlockFrom === from()) activeBlockFrom = undefined;
+  });
+}
+
+/** Writes only what changed, so positions and decorations around it stay valid. */
+function replaceSource(editor: EditorView, from: number, to: number, insert: string): void {
+  const change = findMinimalChange(editor.state.sliceDoc(from, to), normalizeDocumentText(insert));
+  if (change.from === change.to && !change.insert) return;
+  editor.dispatch({ changes: { from: from + change.from, to: from + change.to, insert: change.insert } });
 }
 
 function requestLivePreviewRefresh(editor: EditorView): void {
@@ -2846,7 +2906,7 @@ class EntityWidget extends WidgetType {
 class FootnoteDefinitionWidget extends WidgetType {
   constructor(
     private readonly editor: EditorView,
-    private readonly from: number,
+    private from: number,
     private readonly label: string,
     private readonly content: string,
   ) { super(); }
@@ -2877,6 +2937,7 @@ class FootnoteDefinitionWidget extends WidgetType {
       timer = undefined;
       gate.flush(commitIfDirty);
     });
+    content.addEventListener('focus', () => { activeBlockFrom = this.from; });
     content.addEventListener('input', () => {
       dirty = true;
       window.clearTimeout(timer);
@@ -2893,11 +2954,13 @@ class FootnoteDefinitionWidget extends WidgetType {
     content.addEventListener('blur', () => {
       window.clearTimeout(timer);
       gate.flush(commitIfDirty);
+      if (activeBlockFrom === this.from && !keepsFocus(content)) activeBlockFrom = undefined;
     });
     container.append(label, content);
     return container;
   }
 
+  moveTo(from: number): void { this.from = from; }
   ignoreEvent(): boolean { return true; }
   eq(other: FootnoteDefinitionWidget): boolean {
     return other.from === this.from && other.label === this.label && other.content === this.content;
@@ -2935,6 +2998,7 @@ class ReferenceDefinitionWidget extends WidgetType {
         if (event.key === 'Enter') input.blur();
       });
     }
+    keepBlockWhileFocused(container, () => this.from);
     container.append(labelInput, document.createTextNode('→'), destinationInput, titleInput);
     return container;
   }
@@ -2950,7 +3014,7 @@ class ReferenceDefinitionWidget extends WidgetType {
 class HtmlBlockWidget extends WidgetType {
   constructor(
     private readonly editor: EditorView,
-    private readonly from: number,
+    private from: number,
     private readonly source: string,
     private readonly editable: boolean,
   ) { super(); }
@@ -2987,7 +3051,7 @@ class HtmlBlockWidget extends WidgetType {
       window.clearTimeout(timer);
       gate.flush(commitIfDirty);
     });
-    content.addEventListener('focus', () => { activeHtmlFrom = this.from; });
+    content.addEventListener('focus', () => { activeBlockFrom = this.from; });
     content.addEventListener('input', () => {
       dirty = true;
       window.clearTimeout(timer);
@@ -3004,16 +3068,17 @@ class HtmlBlockWidget extends WidgetType {
     content.addEventListener('blur', () => {
       window.clearTimeout(timer);
       gate.flush(commitIfDirty);
-      if (activeHtmlFrom === this.from) activeHtmlFrom = undefined;
+      if (activeBlockFrom === this.from && !keepsFocus(content)) activeBlockFrom = undefined;
       requestLivePreviewRefresh(this.editor);
     });
     return container;
   }
 
+  moveTo(from: number): void { this.from = from; }
   ignoreEvent(): boolean { return true; }
   eq(other: HtmlBlockWidget): boolean {
     return other.from === this.from && other.editable === this.editable
-      && (activeHtmlFrom === this.from || other.source === this.source);
+      && (activeBlockFrom === this.from || other.source === this.source);
   }
 }
 
@@ -3022,7 +3087,7 @@ class ImageWidget extends WidgetType {
 
   constructor(
     private readonly editor: EditorView,
-    private readonly from: number,
+    private from: number,
     private readonly alt: string,
     private readonly source: string,
     private readonly title = '',
@@ -3093,10 +3158,10 @@ class ImageWidget extends WidgetType {
     widthInput.addEventListener('input', () => { figure.style.width = `${widthInput.value}%`; });
     widthInput.addEventListener('change', commit);
     editorPanel.append(altInput, sourceInput, widthLabel);
-    editorPanel.addEventListener('focusin', () => { activeImageFrom = this.from; });
+    editorPanel.addEventListener('focusin', () => { activeBlockFrom = this.from; });
     editorPanel.addEventListener('focusout', () => queueMicrotask(() => {
       if (editorPanel.contains(document.activeElement)) return;
-      if (activeImageFrom === this.from) activeImageFrom = undefined;
+      if (activeBlockFrom === this.from) activeBlockFrom = undefined;
       requestLivePreviewRefresh(this.editor);
     }));
     figure.append(editorPanel);
@@ -3109,10 +3174,11 @@ class ImageWidget extends WidgetType {
     });
     return figure;
   }
+  moveTo(from: number): void { this.from = from; }
   ignoreEvent(): boolean { return true; }
   destroy(): void { this.disposeEditor?.(); }
   eq(other: ImageWidget): boolean {
-    return other.from === this.from && (activeImageFrom === this.from
+    return other.from === this.from && (activeBlockFrom === this.from
       || (other.source === this.source && other.alt === this.alt && other.title === this.title));
   }
 }
@@ -3128,7 +3194,7 @@ function commitImage(editor: EditorView, from: number, alt: string, source: stri
 }
 
 class IndentedCodeWidget extends WidgetType {
-  constructor(private readonly editor: EditorView, private readonly from: number, private readonly source: string) { super(); }
+  constructor(private readonly editor: EditorView, private from: number, private readonly source: string) { super(); }
 
   toDOM(): HTMLElement {
     const container = document.createElement('div');
@@ -3152,6 +3218,7 @@ class IndentedCodeWidget extends WidgetType {
       window.clearTimeout(timer);
       gate.flush(commitIfDirty);
     });
+    code.addEventListener('focus', () => { activeBlockFrom = this.from; });
     code.addEventListener('input', () => {
       dirty = true;
       window.clearTimeout(timer);
@@ -3171,12 +3238,14 @@ class IndentedCodeWidget extends WidgetType {
     code.addEventListener('blur', () => {
       window.clearTimeout(timer);
       gate.flush(commitIfDirty);
+      if (activeBlockFrom === this.from && !keepsFocus(code)) activeBlockFrom = undefined;
     });
     pre.append(code);
     container.append(pre);
     return container;
   }
 
+  moveTo(from: number): void { this.from = from; }
   ignoreEvent(): boolean { return true; }
   eq(other: IndentedCodeWidget): boolean { return other.from === this.from && other.source === this.source; }
 }
@@ -3326,7 +3395,7 @@ class CodeBlockWidget extends WidgetType {
 
   constructor(
     private readonly editor: EditorView,
-    private readonly from: number,
+    private from: number,
     private readonly source: string,
     private readonly language: string,
   ) { super(); }
@@ -3347,9 +3416,9 @@ class CodeBlockWidget extends WidgetType {
         base = resync ?? value;
       });
       sourceEditor.hidden = true;
-      sourceEditor.addEventListener('focus', () => { activeCodeFrom = this.from; });
+      sourceEditor.addEventListener('focus', () => { activeBlockFrom = this.from; });
       sourceEditor.addEventListener('blur', () => {
-        if (activeCodeFrom === this.from) activeCodeFrom = undefined;
+        if (activeBlockFrom === this.from && !keepsFocus(sourceEditor)) activeBlockFrom = undefined;
         requestLivePreviewRefresh(this.editor);
       });
       const editorBinding = bindWidgetEditor(this.editor, sourceEditor, rendered, container);
@@ -3376,9 +3445,9 @@ class CodeBlockWidget extends WidgetType {
         base = resync ?? value;
       });
       sourceEditor.hidden = true;
-      sourceEditor.addEventListener('focus', () => { activeCodeFrom = this.from; });
+      sourceEditor.addEventListener('focus', () => { activeBlockFrom = this.from; });
       sourceEditor.addEventListener('blur', () => {
-        if (activeCodeFrom === this.from) activeCodeFrom = undefined;
+        if (activeBlockFrom === this.from && !keepsFocus(sourceEditor)) activeBlockFrom = undefined;
         requestLivePreviewRefresh(this.editor);
       });
       const editorBinding = bindWidgetEditor(this.editor, sourceEditor, rendered, container);
@@ -3438,7 +3507,7 @@ class CodeBlockWidget extends WidgetType {
         timer = undefined;
         gate.flush(commitIfDirty);
       });
-      code.addEventListener('focus', () => { activeCodeFrom = this.from; });
+      code.addEventListener('focus', () => { activeBlockFrom = this.from; });
       code.addEventListener('input', () => {
         dirty = true;
         if (!composing) refreshCodeHighlight(code, this.language);
@@ -3467,18 +3536,19 @@ class CodeBlockWidget extends WidgetType {
       code.addEventListener('blur', () => {
         window.clearTimeout(timer);
         gate.flush(commitIfDirty);
-        if (activeCodeFrom === this.from) activeCodeFrom = undefined;
+        if (activeBlockFrom === this.from && !keepsFocus(code)) activeBlockFrom = undefined;
       });
       pre.append(code);
       container.append(toolbar, pre);
     }
     return container;
   }
+  moveTo(from: number): void { this.from = from; }
   ignoreEvent(): boolean { return true; }
   destroy(): void { this.disposeEditor?.(); }
   eq(other: CodeBlockWidget): boolean {
     return other.from === this.from
-      && (activeCodeFrom === this.from || (other.source === this.source && other.language === this.language));
+      && (activeBlockFrom === this.from || (other.source === this.source && other.language === this.language));
   }
 }
 
@@ -3497,9 +3567,7 @@ function commitIndentedCode(editor: EditorView, from: number, source: string): v
   const replacement = source.replace(/\r\n?/gu, '\n').split('\n')
     .map((line) => line ? `    ${line}` : '')
     .join(eol);
-  if (editor.state.sliceDoc(opening.from, to) !== replacement) {
-    editor.dispatch({ changes: { from: opening.from, to, insert: replacement } });
-  }
+  replaceSource(editor, opening.from, to, replacement);
 }
 
 /**
@@ -3538,7 +3606,8 @@ function commitCodeBlock(editor: EditorView, from: number, source: string | unde
       }
     }
     if (current !== replacement) {
-      changes.push({ from: contentFrom, to: contentTo, insert: replacement });
+      const change = findMinimalChange(current, replacement);
+      changes.push({ from: contentFrom + change.from, to: contentFrom + change.to, insert: change.insert });
     }
   }
   if (changes.length) editor.dispatch({ changes });
@@ -3557,7 +3626,7 @@ function codeContentRange(state: EditorState, openingTo: number, closingFrom: nu
 class TableWidget extends WidgetType {
   private disposeEditor: (() => void) | undefined;
 
-  constructor(private readonly editor: EditorView, private readonly table: MarkdownTable) { super(); }
+  constructor(private readonly editor: EditorView, private table: MarkdownTable) { super(); }
   toDOM(): HTMLElement {
     const container = document.createElement('div');
     container.className = 'markda-live-table-wrap';
@@ -3575,12 +3644,12 @@ class TableWidget extends WidgetType {
       const sourceEditor = createBlockSourceEditor(this.editor, serializeMarkdownTable(this.table), (value) => {
         const current = findMarkdownTable(this.editor.state.doc.toString(), this.table.from,
           this.editor.state.doc.lineAt(this.table.from).number - 1);
-        if (current) this.editor.dispatch({ changes: { from: current.from, to: current.to, insert: value } });
+        if (current) replaceSource(this.editor, current.from, current.to, value);
       });
       sourceEditor.hidden = true;
-      sourceEditor.addEventListener('focus', () => { activeTableFrom = this.table.from; });
+      sourceEditor.addEventListener('focus', () => { activeBlockFrom = this.table.from; });
       sourceEditor.addEventListener('blur', () => {
-        if (activeTableFrom === this.table.from) activeTableFrom = undefined;
+        if (activeBlockFrom === this.table.from && !keepsFocus(sourceEditor)) activeBlockFrom = undefined;
         requestLivePreviewRefresh(this.editor);
       });
       const editorBinding = bindWidgetEditor(this.editor, sourceEditor, summary, container);
@@ -3643,18 +3712,20 @@ class TableWidget extends WidgetType {
         element.addEventListener('pointerdown', enterEditing);
         element.addEventListener('focus', () => {
           enterEditing();
-          activeTableFrom = this.table.from;
+          activeBlockFrom = this.table.from;
           activeLiveTableCursor = { from: this.table.from, row: rowIndex - 1, column };
           updateTableToolbar();
         });
         element.addEventListener('input', scheduleCommit);
         element.addEventListener('compositionstart', () => commitGate.start());
         element.addEventListener('compositionend', () => commitGate.end(commitIfDirty));
-        element.addEventListener('blur', () => {
+        element.addEventListener('blur', (event) => {
           cellSource = editablePlainText(element);
           window.clearTimeout(commitTimer);
           commitGate.flush(commitIfDirty);
-          if (activeTableFrom === this.table.from) activeTableFrom = undefined;
+          // Moving to another cell of this table must not rebuild it.
+          const staysInTable = keepsFocus(element) || (event.relatedTarget instanceof Node && container.contains(event.relatedTarget));
+          if (activeBlockFrom === this.table.from && !staysInTable) activeBlockFrom = undefined;
           editing = false;
           element.classList.remove('markda-table-cell-editing');
           renderInlinePreview(element, cellSource);
@@ -3696,11 +3767,12 @@ class TableWidget extends WidgetType {
     container.append(tableElement);
     return container;
   }
+  moveTo(from: number): void { this.table = { ...this.table, from }; }
   ignoreEvent(): boolean { return true; }
   destroy(): void { this.disposeEditor?.(); }
   eq(other: TableWidget): boolean {
     return other.table.from === this.table.from
-      && (activeTableFrom === this.table.from || serializeMarkdownTable(other.table) === serializeMarkdownTable(this.table));
+      && (activeBlockFrom === this.table.from || serializeMarkdownTable(other.table) === serializeMarkdownTable(this.table));
   }
   private updateCell(row: number, column: number, value: string): void {
     const clean = value.replaceAll('|', '\\|').replace(/\s*[\r\n]+\s*/gu, ' ').trim();
@@ -3711,10 +3783,12 @@ class TableWidget extends WidgetType {
   }
   private moveRow(source: number, target: number): void {
     if (source === target) return;
+    activeBlockFrom = undefined;
     commitWidgetTable(this.editor, this.table.from, (table) => { const [row] = table.rows.splice(source, 1); if (row) table.rows.splice(target, 0, row); });
   }
   private moveColumn(source: number, target: number): void {
     if (source === target) return;
+    activeBlockFrom = undefined;
     commitWidgetTable(this.editor, this.table.from, (table) => {
       moveArrayItem(table.header, source, target);
       moveArrayItem(table.alignments, source, target);
@@ -3722,6 +3796,7 @@ class TableWidget extends WidgetType {
     });
   }
   private cycleAlignment(column: number): void {
+    activeBlockFrom = undefined;
     const order: TableAlignment[] = ['default', 'left', 'center', 'right'];
     commitWidgetTable(this.editor, this.table.from, (table) => { table.alignments[column] = order[(order.indexOf(table.alignments[column] ?? 'default') + 1) % order.length] ?? 'default'; });
   }
@@ -3805,7 +3880,7 @@ function commitWidgetTable(editor: EditorView, from: number, mutate: (table: Mar
   if (!table) return;
   const copy: MarkdownTable = { ...table, header: [...table.header], alignments: [...table.alignments], rows: table.rows.map((row) => [...row]) };
   mutate(copy);
-  editor.dispatch({ changes: { from: table.from, to: table.to, insert: serializeMarkdownTable(copy, source.includes('\r\n') ? '\r\n' : '\n') } });
+  replaceSource(editor, table.from, table.to, serializeMarkdownTable(copy));
 }
 
 class MathWidget extends WidgetType {
@@ -3815,7 +3890,7 @@ class MathWidget extends WidgetType {
     private readonly source: string,
     private readonly displayMode: boolean = false,
     private readonly editor?: EditorView,
-    private readonly from?: number,
+    private from?: number,
   ) { super(); }
   toDOM(): HTMLElement {
     const element = document.createElement(this.displayMode ? 'div' : 'span');
@@ -3840,9 +3915,9 @@ class MathWidget extends WidgetType {
       sourceEditor.hidden = true;
       const wrapper = document.createElement('div');
       wrapper.className = 'markda-block-math-wrap';
-      sourceEditor.addEventListener('focus', () => { activeMathFrom = this.from; });
+      sourceEditor.addEventListener('focus', () => { activeBlockFrom = this.from; });
       sourceEditor.addEventListener('blur', () => {
-        if (activeMathFrom === this.from) activeMathFrom = undefined;
+        if (activeBlockFrom === this.from && !keepsFocus(sourceEditor)) activeBlockFrom = undefined;
         if (this.editor) requestLivePreviewRefresh(this.editor);
       });
       const editorBinding = bindWidgetEditor(this.editor, sourceEditor, element, wrapper);
@@ -3869,8 +3944,9 @@ class MathWidget extends WidgetType {
     }
     return element;
   }
+  moveTo(from: number): void { this.from = from; }
   eq(other: MathWidget): boolean {
-    return other.from === this.from && (activeMathFrom === this.from
+    return other.from === this.from && (activeBlockFrom === this.from
       || (other.source === this.source && other.displayMode === this.displayMode));
   }
   ignoreEvent(): boolean {
@@ -3888,13 +3964,7 @@ function commitBlockMath(editor: EditorView, from: number, source: string): void
   const opening = editor.state.doc.lineAt(Math.min(from, editor.state.doc.length));
   const inlineBlock = opening.text.match(/^(\s*)\$\$(.+)\$\$\s*$/u);
   if (inlineBlock) {
-    editor.dispatch({
-      changes: {
-        from: opening.from,
-        to: opening.to,
-        insert: `${inlineBlock[1] ?? ''}$$${source.replace(/\r?\n/gu, ' ').trim()}$$`,
-      },
-    });
+    replaceSource(editor, opening.from, opening.to, `${inlineBlock[1] ?? ''}$$${source.replace(/\r?\n/gu, ' ').trim()}$$`);
     return;
   }
   if (!/^\s*\$\$\s*$/u.test(opening.text)) return;
@@ -3903,13 +3973,13 @@ function commitBlockMath(editor: EditorView, from: number, source: string): void
   if (closing > editor.state.doc.lines) return;
   const closingLine = editor.state.doc.line(closing);
   const range = codeContentRange(editor.state, opening.to, closingLine.from);
-  editor.dispatch({ changes: { from: range.from, to: range.to, insert: source.replace(/\r?\n$/u, '') } });
+  replaceSource(editor, range.from, range.to, source.replace(/\r?\n$/u, ''));
 }
 
 class CalloutWidget extends WidgetType {
   constructor(
     private readonly editor: EditorView,
-    private readonly from: number,
+    private from: number,
     private readonly type: string,
     private readonly content: string,
   ) { super(); }
@@ -3941,7 +4011,7 @@ class CalloutWidget extends WidgetType {
       timer = undefined;
       gate.flush(commitIfDirty);
     });
-    content.addEventListener('focus', () => { activeCalloutFrom = this.from; });
+    content.addEventListener('focus', () => { activeBlockFrom = this.from; });
     content.addEventListener('input', () => {
       dirty = true;
       window.clearTimeout(timer);
@@ -3955,15 +4025,16 @@ class CalloutWidget extends WidgetType {
     content.addEventListener('blur', () => {
       window.clearTimeout(timer);
       gate.flush(commitIfDirty);
-      if (activeCalloutFrom === this.from) activeCalloutFrom = undefined;
+      if (activeBlockFrom === this.from && !keepsFocus(content)) activeBlockFrom = undefined;
       requestLivePreviewRefresh(this.editor);
     });
     container.append(content);
     return container;
   }
   ignoreEvent(): boolean { return true; }
+  moveTo(from: number): void { this.from = from; }
   eq(other: CalloutWidget): boolean {
-    return other.from === this.from && (activeCalloutFrom === this.from
+    return other.from === this.from && (activeBlockFrom === this.from
       || (other.type === this.type && other.content === this.content));
   }
 }
@@ -4096,6 +4167,8 @@ function bindWidgetEditor(
 }
 
 let livePreviewPointerGeneration = 0;
+/** Where the current press landed, kept valid while focusing the editor commits another block. */
+let pointerAnchor: number | undefined;
 
 function browserPositionAtPointer(event: MouseEvent, editor: EditorView): number | null {
   const ownerDocument = editor.dom.ownerDocument;
@@ -4122,16 +4195,21 @@ function syncNativeSelection(editor: EditorView): void {
 
 function beginLivePreviewPointer(event: MouseEvent, editor: EditorView): boolean {
   if (event.detail > 1 || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false;
-  const anchor = browserPositionAtPointer(event, editor);
+  const pressed = browserPositionAtPointer(event, editor);
   const ownerWindow = editor.dom.ownerDocument.defaultView;
-  if (anchor === null || !ownerWindow) return false;
+  if (pressed === null || !ownerWindow) return false;
 
   const generation = ++livePreviewPointerGeneration;
-  const documentAtStart = editor.state.doc;
   let dragged = false;
   event.preventDefault();
   beginLivePreviewFreeze?.(editor);
+  // Leaving a table cell or code block writes its last keystrokes, which can
+  // move the text that was pressed.
+  pointerAnchor = pressed;
   editor.contentDOM.focus({ preventScroll: true });
+  const anchor = pointerAnchor;
+  pointerAnchor = undefined;
+  const documentAtStart = editor.state.doc;
   editor.dispatch({ selection: EditorSelection.cursor(anchor), userEvent: 'select.pointer' });
   syncNativeSelection(editor);
 
@@ -4449,6 +4527,9 @@ function buildSoftBreakDecorations(
  * from a view plugin's `decorations` property.
  */
 class SelectableBlockWidget extends WidgetType {
+  /** The DOM was kept while its block was edited, so its rendered parts may be out of date. */
+  private outdated = false;
+
   constructor(
     private readonly inner: WidgetType,
     private readonly sourceFrom: number,
@@ -4458,22 +4539,43 @@ class SelectableBlockWidget extends WidgetType {
   toDOM(editor: EditorView): HTMLElement {
     const dom = this.inner.toDOM(editor);
     dom.classList.add('markda-selectable-block');
-    dom.dataset.markdaSourceFrom = String(this.sourceFrom);
-    dom.dataset.markdaSourceTo = String(this.sourceTo);
-    updateBlockSelectionElement(dom, editor.state.selection.main);
+    blockWidgetOwners.set(dom, this.inner);
+    this.describe(dom, editor);
     return dom;
   }
 
   eq(other: SelectableBlockWidget): boolean {
-    return this.sourceFrom === other.sourceFrom && this.sourceTo === other.sourceTo
+    return !this.outdated && !other.outdated
+      && this.sourceFrom === other.sourceFrom && this.sourceTo === other.sourceTo
       && this.inner.constructor === other.inner.constructor && this.inner.eq(other.inner);
+  }
+
+  /**
+   * Typing in a block changes its source, so CodeMirror sees a different widget
+   * after every keystroke. Keep the DOM while the block has the focus: replacing
+   * it would drop the caret. It is rebuilt once the focus leaves the block.
+   */
+  updateDOM(dom: HTMLElement, editor: EditorView, previous: SelectableBlockWidget): boolean {
+    // Between two cells of a table nothing is focused for a moment, so the
+    // recorded block decides, not the active element.
+    if (activeBlockFrom !== this.sourceFrom || this.inner.constructor !== previous.inner.constructor
+      || !dom.contains(document.activeElement) && previous.sourceFrom !== this.sourceFrom) return false;
+    this.outdated = true;
+    this.describe(dom, editor);
+    return true;
+  }
+
+  private describe(dom: HTMLElement, editor: EditorView): void {
+    dom.dataset.markdaSourceFrom = String(this.sourceFrom);
+    dom.dataset.markdaSourceTo = String(this.sourceTo);
+    updateBlockSelectionElement(dom, editor.state.selection.main);
   }
 
   get estimatedHeight(): number { return this.inner.estimatedHeight; }
   get lineBreaks(): number { return this.inner.lineBreaks; }
   ignoreEvent(event: Event): boolean { return this.inner.ignoreEvent(event); }
   coordsAt(dom: HTMLElement, pos: number, side: number) { return this.inner.coordsAt(dom, pos, side); }
-  destroy(dom: HTMLElement): void { this.inner.destroy(dom); }
+  destroy(dom: HTMLElement): void { (blockWidgetOwners.get(dom) ?? this.inner).destroy(dom); }
 }
 
 function createBlockSelectionHighlightPlugin() {
@@ -5327,9 +5429,7 @@ function commitHtmlBlock(editor: EditorView, from: number, html: string): void {
   const block = findSyntaxAncestor(editor.state, Math.min(from, editor.state.doc.length), 'HTMLBlock');
   if (!block) return;
   const safeHtml = sanitizeEditableHtmlSource(html);
-  if (editor.state.sliceDoc(block.from, block.to) !== safeHtml) {
-    editor.dispatch({ changes: { from: block.from, to: block.to, insert: safeHtml } });
-  }
+  replaceSource(editor, block.from, block.to, safeHtml);
 }
 
 function parseReferenceDefinition(line: string): ParsedReferenceDefinition | undefined {
@@ -5371,9 +5471,7 @@ function commitFootnoteDefinition(editor: EditorView, from: number, label: strin
   const lines = content.replace(/\r\n?/gu, '\n').split('\n');
   const safeLabel = label.replace(/[\]\r\n]/gu, '');
   const replacement = `[^${safeLabel}]: ${lines[0] ?? ''}${lines.slice(1).map((line) => `${eol}    ${line}`).join('')}`;
-  if (editor.state.sliceDoc(opening.from, to) !== replacement) {
-    editor.dispatch({ changes: { from: opening.from, to, insert: replacement } });
-  }
+  replaceSource(editor, opening.from, to, replacement);
 }
 
 function commitReferenceDefinition(
@@ -5398,7 +5496,7 @@ function commitCallout(editor: EditorView, from: number, type: string, content: 
   const newline = editor.state.doc.toString().includes('\r\n') ? '\r\n' : '\n';
   const body = content.split(/\r?\n/u).map((line) => `> ${line}`).join(newline);
   const replacement = `> [!${type.toUpperCase()}]${body ? `${newline}${body}` : ''}`;
-  editor.dispatch({ changes: { from: opening.from, to, insert: replacement } });
+  replaceSource(editor, opening.from, to, replacement);
 }
 
 function addMetaDecoration(

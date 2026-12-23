@@ -63,3 +63,129 @@ export function mergeBlockEdit(base: string, local: string, current: string): { 
   if (!rebased) return { text: current, conflict: true };
   return { text: applyTextChange(current, rebased.local), conflict: false };
 }
+
+/** More differing lines than this are treated as a rewrite of the whole region. */
+const maxLineEdits = 800;
+
+/**
+ * Returns the separate changes that turn `before` into `after`, line by line.
+ * One change spanning everything between the first and last difference would
+ * also replace the untouched lines in between, and with them the caret.
+ */
+export function findTextChanges(before: string, after: string): TextChange[] {
+  const whole = findMinimalChange(before, after);
+  if (whole.from === whole.to && !whole.insert) return [];
+  if (whole.from === whole.to || !whole.insert || !before.slice(whole.from, whole.to).includes('\n')) return [whole];
+  // Extend to complete lines, so that each side splits at real line starts.
+  const start = before.lastIndexOf('\n', whole.from - 1) + 1;
+  const nextBreak = before.indexOf('\n', whole.to);
+  const end = nextBreak < 0 ? before.length : nextBreak + 1;
+  const oldLines = splitLines(before.slice(start, end));
+  const newLines = splitLines(after.slice(start, end + after.length - before.length));
+  const hunks = diffLines(oldLines, newLines)
+    ?? (oldLines.length === newLines.length ? [{ oldFrom: 0, oldTo: oldLines.length, newFrom: 0, newTo: newLines.length }] : undefined);
+  if (!hunks) return [whole];
+  const changes: TextChange[] = [];
+  let offset = start;
+  let line = 0;
+  const add = (oldText: string, newText: string) => {
+    const change = findMinimalChange(oldText, newText);
+    if (change.from !== change.to || change.insert) {
+      changes.push({ from: offset + change.from, to: offset + change.to, insert: change.insert });
+    }
+    offset += oldText.length;
+  };
+  for (const hunk of hunks) {
+    for (; line < hunk.oldFrom; line++) offset += oldLines[line]!.length;
+    if (hunk.oldTo - hunk.oldFrom === hunk.newTo - hunk.newFrom) {
+      for (let index = 0; index < hunk.oldTo - hunk.oldFrom; index++) add(oldLines[hunk.oldFrom + index]!, newLines[hunk.newFrom + index]!);
+    } else {
+      add(oldLines.slice(hunk.oldFrom, hunk.oldTo).join(''), newLines.slice(hunk.newFrom, hunk.newTo).join(''));
+    }
+    line = hunk.oldTo;
+  }
+  return changes;
+}
+
+interface LineHunk { oldFrom: number; oldTo: number; newFrom: number; newTo: number }
+
+function splitLines(text: string): string[] {
+  return text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
+}
+
+/** Myers' line diff. Returns `undefined` when the sides have too little in common. */
+function diffLines(before: readonly string[], after: readonly string[]): LineHunk[] | undefined {
+  const limit = Math.min(before.length + after.length, maxLineEdits);
+  const furthest = new Int32Array(2 * limit + 3);
+  const middle = limit + 1;
+  const trace: Int32Array[] = [];
+  for (let edits = 0; edits <= limit; edits++) {
+    trace.push(furthest.slice(middle - edits - 1, middle + edits + 2));
+    for (let diagonal = -edits; diagonal <= edits; diagonal += 2) {
+      const down = diagonal === -edits
+        || (diagonal !== edits && furthest[middle + diagonal - 1]! < furthest[middle + diagonal + 1]!);
+      let x = down ? furthest[middle + diagonal + 1]! : furthest[middle + diagonal - 1]! + 1;
+      while (x < before.length && x - diagonal < after.length && before[x] === after[x - diagonal]) x++;
+      furthest[middle + diagonal] = x;
+      if (x >= before.length && x - diagonal >= after.length) return collectHunks(trace, before.length, after.length);
+    }
+  }
+  return undefined;
+}
+
+function collectHunks(trace: readonly Int32Array[], oldLength: number, newLength: number): LineHunk[] {
+  const hunks: LineHunk[] = [];
+  let x = oldLength;
+  let y = newLength;
+  for (let edits = trace.length - 1; edits > 0; edits--) {
+    const furthest = trace[edits]!;
+    const at = (diagonal: number) => furthest[diagonal + edits + 1]!;
+    const diagonal = x - y;
+    const down = diagonal === -edits || (diagonal !== edits && at(diagonal - 1) < at(diagonal + 1));
+    const previousX = down ? at(diagonal + 1) : at(diagonal - 1);
+    const previousY = previousX - (down ? diagonal + 1 : diagonal - 1);
+    const next = hunks[0];
+    const step = { oldFrom: previousX, oldTo: down ? previousX : previousX + 1, newFrom: previousY, newTo: down ? previousY + 1 : previousY };
+    if (next && next.oldFrom === step.oldTo && next.newFrom === step.newTo) {
+      next.oldFrom = step.oldFrom;
+      next.newFrom = step.newFrom;
+    } else {
+      hunks.unshift(step);
+    }
+    x = previousX;
+    y = previousY;
+  }
+  return hunks;
+}
+
+export interface RebasedChanges {
+  /** The other side's changes, expressed against the local text. */
+  remote: TextChange[];
+  /** The local changes, expressed against the other side's text. */
+  local: TextChange[];
+}
+
+/**
+ * Like `rebaseLocalChange`, for edits in several places at once, such as a
+ * formatter that changes lines above and below the one being typed in.
+ */
+export function rebaseLocalChanges(base: string, local: string, remote: string): RebasedChanges | undefined {
+  const localChanges = findTextChanges(base, local);
+  const remoteChanges = findTextChanges(base, remote);
+  const conflicts = localChanges.some((mine) => remoteChanges.some((theirs) => (
+    mine.from === mine.to && theirs.from === theirs.to
+      ? mine.from === theirs.from
+      : mine.to > theirs.from && theirs.to > mine.from
+  )));
+  if (conflicts) return undefined;
+  const shift = (changes: readonly TextChange[], others: readonly TextChange[]) => changes.map((change) => {
+    let by = 0;
+    for (const other of others) {
+      if (other.to <= change.from) {
+        by += other.insert.length - (other.to - other.from);
+      }
+    }
+    return { from: change.from + by, to: change.to + by, insert: change.insert };
+  });
+  return { remote: shift(remoteChanges, localChanges), local: shift(localChanges, remoteChanges) };
+}

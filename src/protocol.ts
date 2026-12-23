@@ -45,7 +45,7 @@ export type HostToEditorMessage =
       settings: EditorSettings;
     }
   | { type: 'documentChanged'; version: number; sourceTransactionId: string }
-  | { type: 'documentChanged'; version: number; text: string; sourceTransactionId?: undefined }
+  | { type: 'documentChanged'; version: number; text: string; sourceTransactionId?: undefined; rejectedTransactionId?: string }
   | { type: 'command'; command: EditorCommand; payload?: unknown }
   | { type: 'configurationChanged'; settings: EditorSettings }
   | { type: 'diagnosticsChanged'; diagnostics: readonly EditorDiagnostic[] };
