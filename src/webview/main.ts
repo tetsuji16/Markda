@@ -81,6 +81,11 @@ let positionTimer: number | undefined;
 let lastFocused: HTMLElement | undefined;
 /** The caret in a block's own editor when it lost the focus. The block may be rebuilt before it returns. */
 let lastBlockCaret: { from: number; field: number; offset: number | undefined } | undefined;
+/**
+ * What the document looked like after each message that was sent and not yet
+ * answered. Text from the host that equals one of them is this editor's own.
+ */
+let sentDocuments: { transaction: string | undefined; document: EditorState['doc'] }[] = [];
 const externalUpdate = Annotation.define<boolean>();
 const setMode = StateEffect.define<Partial<ViewState>>();
 const refreshLivePreview = StateEffect.define<null>();
@@ -678,6 +683,7 @@ view.contentDOM.addEventListener('focusout', refreshAfterEditorFocusChange);
 preview.addEventListener('scroll', () => syncScroll(preview, view.scrollDOM));
 view.scrollDOM.addEventListener('scroll', () => syncScroll(view.scrollDOM, preview));
 view.scrollDOM.addEventListener('scroll', scheduleSavePosition, { passive: true });
+for (const type of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(type, cancelRestoringPosition, { capture: true, passive: true });
 preview.addEventListener('keydown', (event) => {
   if ((event.key === 'Enter' || event.key === ' ') && (event.target as HTMLElement).matches('a[data-href]')) {
     event.preventDefault();
@@ -729,12 +735,26 @@ window.addEventListener('focus', () => {
   leftWhileEditing = false;
 });
 
+/** Returns to a field after an outside change rebuilt its block, if it is still the same one. */
+function returnToEditedField(source: string): void {
+  if (!lastBlockCaret || document.activeElement !== document.body) return;
+  focusLastField();
+  const field = document.activeElement;
+  // For example a row was added above: another cell is in this place now.
+  if (field instanceof HTMLElement && field !== document.body && fieldSource(field) !== source) field.blur();
+}
+
 function resumeEditing(): void {
   if (!lastFocused || !document.hasFocus() || document.activeElement !== document.body) return;
   if (!lastBlockCaret) {
     if (lastFocused.isConnected) lastFocused.focus({ preventScroll: true });
     return;
   }
+  focusLastField();
+}
+
+function focusLastField(): void {
+  if (!lastBlockCaret) return;
   const { from, field, offset } = lastBlockCaret;
   const block = view.dom.querySelector<HTMLElement>(`.markda-selectable-block[data-markda-source-from="${from}"]`);
   const target = block ? blockFields(block)[field] : undefined;
@@ -757,6 +777,7 @@ function onHostMessage(message: HostToEditorMessage): void {
       documentVersion = message.version;
       settings = message.settings;
       syncedText = message.text;
+      sentDocuments = [];
       inFlightTransaction = undefined;
       inFlightChanges = undefined;
       pendingChanges = undefined;
@@ -772,6 +793,8 @@ function onHostMessage(message: HostToEditorMessage): void {
       if ('text' in message && message.rejectedTransactionId && inFlightTransaction
         && message.rejectedTransactionId !== inFlightTransaction && message.version === documentVersion) return;
       // Nothing was missed. An edit that is on its way still gets its own answer.
+      // The outline and the word count belong to the tab that is shown now.
+      if ('text' in message && message.refresh) scheduleDerivedStateUpdate();
       if ('text' in message && message.refresh && message.version === documentVersion && message.text === syncedText) {
         finishRestoringPosition();
         return;
@@ -779,23 +802,29 @@ function onHostMessage(message: HostToEditorMessage): void {
       documentVersion = message.version;
       if (message.sourceTransactionId && message.sourceTransactionId === inFlightTransaction) {
         syncedText = applyTextChanges(syncedText, inFlightChanges ?? []);
+        sentDocuments = sentDocuments.slice(sentDocuments.findIndex(({ transaction }) => transaction === inFlightTransaction) + 1);
         inFlightTransaction = undefined;
         inFlightChanges = undefined;
         flushEdit();
         if (!pendingChanges && !inFlightTransaction) setSyncState('saved');
       } else if ('text' in message) {
-        const hadLocalEdits = Boolean(inFlightTransaction || pendingChanges);
+        // The change can rebuild the block that is being edited. Write its latest
+        // keystrokes first: once the block is being removed, it is too late.
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+        if (active) nestedEditableFlushers.get(active)?.();
+        const edited = active && nestedEditableFlushers.has(active) ? fieldSource(active) : undefined;
+        if (edited !== undefined) window.setTimeout(() => returnToEditedField(edited));
+        // A tail sent while the tab was being hidden is neither pending nor in flight.
+        const hadLocalEdits = Boolean(inFlightTransaction || pendingChanges || sentDocuments.length);
         const localText = view.state.doc.toString();
         const remoteText = normalizeDocumentText(message.text);
         // Local input that was not yet acknowledged is rebased onto the
         // authoritative text when the two edits do not overlap, instead of
         // being discarded together with the stale local state.
-        // The host may be reporting what this editor sent (for example the unsent
-        // tail written by a save). Then only later typing is still local.
-        const sentText = normalizeDocumentText(applyTextChanges(syncedText, inFlightChanges ?? []));
         const rebased = hadLocalEdits && localText !== remoteText
-          ? rebaseLocalChanges(sentText === remoteText ? remoteText : normalizeDocumentText(syncedText), localText, remoteText)
+          ? rebaseLocalChanges(commonBase(remoteText), localText, remoteText)
           : undefined;
+        if (!rebased) sentDocuments = [];
         syncedText = message.text;
         inFlightTransaction = undefined;
         inFlightChanges = undefined;
@@ -839,6 +868,8 @@ function onHostMessage(message: HostToEditorMessage): void {
       applyDiagnostics(message.diagnostics);
       return;
     case 'command':
+      // For example a heading chosen in the outline.
+      cancelRestoringPosition();
       runCommand(message.command, message.payload);
   }
 }
@@ -900,10 +931,11 @@ function onEditorUpdate(update: ViewUpdate): void {
   // heights can still be estimates.
   if (!update.transactions.length) recordBlockHeights(update.view);
   if (update.docChanged || update.selectionSet || update.focusChanged) scheduleSavePosition();
-  if (update.docChanged) moveBlocks(update);
   if (update.docChanged && lastBlockCaret) lastBlockCaret.from = update.changes.mapPos(lastBlockCaret.from, 1);
   if (update.docChanged && pointerAnchor !== undefined) pointerAnchor = update.changes.mapPos(pointerAnchor);
   if (update.docChanged && update.transactions.some((transaction) => transaction.annotation(externalUpdate))) followActiveBlock(update);
+  // After `followActiveBlock`, which compares the change with the old positions.
+  if (update.docChanged) moveBlocks(update);
   if (update.docChanged && !update.transactions.some((transaction) => transaction.annotation(externalUpdate))) {
     if (pendingChanges) {
       pendingChanges = pendingChanges.compose(update.changes);
@@ -952,6 +984,37 @@ function scheduleEdit(): void {
   sendTimer = window.setTimeout(() => { sendTimer = undefined; flushEdit(); }, 0);
 }
 
+/**
+ * The last text that this editor and the host agreed on, given the text the host
+ * has now. Some of what was sent may be in it already, with the answer still on
+ * its way or dropped while the tab was hidden. Taking that for somebody else's
+ * change would make it conflict with the very same text here. The host has got as
+ * far as the document that differs least from its text.
+ */
+function commonBase(remoteText: string): string {
+  const size = (base: string) => findTextChanges(base, remoteText)
+    .reduce((sum, change) => sum + change.to - change.from + change.insert.length, 0);
+  let base = normalizeDocumentText(syncedText);
+  if (!sentDocuments.length) return base;
+  let smallest = size(base);
+  let received = 0;
+  sentDocuments.forEach(({ document }, index) => {
+    if (!smallest) return;
+    const candidate = document.toString();
+    const difference = size(candidate);
+    if (difference >= smallest) return;
+    base = candidate;
+    smallest = difference;
+    received = index + 1;
+  });
+  sentDocuments = sentDocuments.slice(received);
+  return base;
+}
+
+function recordSentDocument(transaction?: string): void {
+  sentDocuments = [...sentDocuments.slice(-19), { transaction, document: view.state.doc }];
+}
+
 function flushEdit(): void {
   if (inFlightTransaction || !pendingChanges || pendingBaseText === undefined || pendingLineSeparator === undefined) return;
   window.clearTimeout(sendTimer);
@@ -966,6 +1029,7 @@ function flushEdit(): void {
   if (!changes.length) return;
   inFlightTransaction = `${documentVersion}:${crypto.randomUUID()}`;
   inFlightChanges = changes;
+  recordSentDocument(inFlightTransaction);
   setSyncState('saving');
   vscode.postMessage({
     type: 'edit', uri: documentUri, baseVersion: documentVersion, transactionId: inFlightTransaction,
@@ -1011,7 +1075,8 @@ function flushActiveEditable(): void {
 
 function savePosition(): void {
   window.clearTimeout(positionTimer);
-  if (positionToRestore) return;
+  // A hidden page can have no size, and then no scroll position either.
+  if (positionToRestore || !view.scrollDOM.clientHeight) return;
   const { main } = view.state.selection;
   const { scrollTop } = view.scrollDOM;
   // The first line may be a table or code block taller than the window.
@@ -1034,7 +1099,15 @@ function scheduleSavePosition(): void {
   positionTimer = window.setTimeout(savePosition, 200);
 }
 
+let positionRestored = false;
+/** The user has started somewhere else; leave the view alone. */
+function cancelRestoringPosition(): void {
+  positionToRestore = undefined;
+  positionRestored = false;
+}
+
 function restorePosition(position: EditorPosition): void {
+  positionRestored = true;
   const clamp = (value: number) => Math.max(0, Math.min(value, view.state.doc.length));
   if (position.focused) view.contentDOM.focus({ preventScroll: true });
   view.dispatch({
@@ -1043,7 +1116,7 @@ function restorePosition(position: EditorPosition): void {
   });
   // That aims at the text, not at the space above it, and uses estimated heights
   // for what was never on screen. Correct it once the place itself is measured.
-  const align = () => { view.scrollDOM.scrollTop = view.lineBlockAt(clamp(position.top)).top + position.topOffset; };
+  const align = () => { if (positionRestored) view.scrollDOM.scrollTop = view.lineBlockAt(clamp(position.top)).top + position.topOffset; };
   window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
     align();
     window.requestAnimationFrame(align);
@@ -1069,6 +1142,7 @@ function synchronizeBeforeSuspend(): void {
     pendingChanges = undefined;
     pendingBaseText = undefined;
     pendingLineSeparator = undefined;
+    recordSentDocument();
     vscode.postMessage({ type: 'finalSync', uri: documentUri, expectedText, text });
   }
 }
@@ -1090,6 +1164,7 @@ function synchronizeAndSave(): void {
     // later typing until then, so that it is not sent against an older version.
     inFlightTransaction = `save:${crypto.randomUUID()}`;
     inFlightChanges = [findMinimalChange(syncedText, text)];
+    recordSentDocument(inFlightTransaction);
   }
   vscode.postMessage({ type: 'save', uri: documentUri, expectedText, text });
 }
@@ -2651,16 +2726,18 @@ class TocWidget extends WidgetType {
     const list = document.createElement('ol');
     const headings = this.headings;
     const minimum = headings.length ? Math.min(...headings.map((heading) => heading.level)) : 1;
-    for (const heading of headings) {
+    for (const [index, heading] of headings.entries()) {
       const item = document.createElement('li');
       item.style.setProperty('--markda-toc-depth', String(Math.max(0, heading.level - minimum)));
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = heading.text;
       button.addEventListener('click', () => {
+        // Typing above a heading moves it without rebuilding this list.
+        const from = headingAnchors(this.editor.state.doc.toString())[index]?.from ?? heading.from;
         this.editor.dispatch({
-          selection: EditorSelection.cursor(heading.from),
-          effects: EditorView.scrollIntoView(heading.from, { y: 'center' }),
+          selection: EditorSelection.cursor(from),
+          effects: EditorView.scrollIntoView(from, { y: 'center' }),
         });
         this.editor.focus();
       });
@@ -2815,7 +2892,8 @@ function commitFrontMatter(editor: EditorView, from: number, yaml: string): void
 }
 
 class ThematicBreakWidget extends WidgetType {
-  constructor(private readonly editor: EditorView, private readonly from: number) { super(); }
+  constructor(private readonly editor: EditorView, private from: number) { super(); }
+  moveTo(from: number): void { this.from = from; }
   toDOM(): HTMLElement {
     const rule = document.createElement('hr');
     rule.className = 'markda-thematic-break';
@@ -2889,7 +2967,10 @@ function beginPress(event: MouseEvent, editor: EditorView): void {
   // Leaving a paragraph hides its markers, which can change its height. Keep
   // the pressed block where it is, like `beginLivePreviewPointer` does for text.
   const { top } = block.getBoundingClientRect();
+  const { main } = editor.state.selection;
   window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+    // A quick click on a link or a table of contents has already gone elsewhere.
+    if (!editor.state.selection.main.eq(main)) return;
     const shift = block.isConnected ? block.getBoundingClientRect().top - top : 0;
     if (Math.abs(shift) > 1) editor.scrollDOM.scrollTop += shift;
   }));
@@ -3181,7 +3262,7 @@ class FootnoteDefinitionWidget extends WidgetType {
 class ReferenceDefinitionWidget extends WidgetType {
   constructor(
     private readonly editor: EditorView,
-    private readonly from: number,
+    private from: number,
     private readonly label: string,
     private readonly definition: MarkdownReferenceDefinition,
   ) { super(); }
@@ -3214,6 +3295,7 @@ class ReferenceDefinitionWidget extends WidgetType {
     return container;
   }
 
+  moveTo(from: number): void { this.from = from; }
   ignoreEvent(): boolean { return true; }
   eq(other: ReferenceDefinitionWidget): boolean {
     return other.from === this.from && other.label === this.label
@@ -3401,7 +3483,7 @@ function commitImage(editor: EditorView, from: number, alt: string, source: stri
   const safeAlt = alt.replaceAll(']', '\\]');
   const safeSource = source.replace(/[\\()<>]/gu, '\\$&').replace(/\s/gu, c => encodeURIComponent(c));
   const safeTitle = title.replaceAll('"', '\\"');
-  editor.dispatch({ changes: { from: line.from, to: line.to, insert: `${indentation}![${safeAlt}](${safeSource}${safeTitle ? ` "${safeTitle}"` : ''})` } });
+  replaceSource(editor, line.from, line.to, `${indentation}![${safeAlt}](${safeSource}${safeTitle ? ` "${safeTitle}"` : ''})`);
 }
 
 class IndentedCodeWidget extends WidgetType {
@@ -4129,19 +4211,29 @@ function runHistory(editor: EditorView, command: 'undo' | 'redo', edited?: Edite
     let changed: number | undefined;
     let cell: { index: number; offset: number } | undefined;
     editor.state.field(blockDecorationsField).between(from, to, (start, end, decoration) => {
-      const inside = from === to ? from > start && from <= end : to > start && from < end;
+      // A step that also changed text around the block belongs to the text.
+      const inside = from > start && to <= end;
       const widget: unknown = decoration.spec.widget;
       if (!inside || changed !== undefined || !(widget instanceof SelectableBlockWidget)) return;
       changed = start;
       if (widget.inner instanceof TableWidget) cell = changedCell(tables.get(start), widget.inner.cells);
     });
-    if (changed === undefined) {
+    const rendered = changed !== undefined
+      ? editor.contentDOM.querySelector<HTMLElement>(`.markda-selectable-block[data-markda-source-from="${changed}"]`) : null;
+    if (changed === undefined || rendered && !blockFields(rendered).length) {
       editor.dispatch({ selection: newSelection, scrollIntoView: true });
       editor.focus();
       return;
     }
     const origin = edited && changes.mapPos(edited.block, 1) === changed ? edited : undefined;
     if (focusChangedField(changed, before.get(changed), origin, cell)) return;
+    if (rendered) {
+      // Its editor cannot be opened from here. Put the caret behind the block,
+      // where typing does not change its source.
+      editor.dispatch({ selection: EditorSelection.cursor(Math.min(editor.state.doc.length, blockEnd(editor, changed) + 1)) });
+      editor.focus();
+      return;
+    }
     // The change is off screen. Show it first.
     const target = changed;
     editor.dispatch({ selection: EditorSelection.cursor(target), effects: EditorView.scrollIntoView(target, { y: 'center' }) });
@@ -4150,6 +4242,12 @@ function runHistory(editor: EditorView, command: 'undo' | 'redo', edited?: Edite
     }));
   });
   return true;
+}
+
+function blockEnd(editor: EditorView, from: number): number {
+  let end = from;
+  editor.state.field(blockDecorationsField).between(from, from, (start, to) => { if (start === from) end = Math.max(end, to); });
+  return end;
 }
 
 function changedCell(before: readonly string[] | undefined, after: readonly string[]): { index: number; offset: number } | undefined {
@@ -4188,7 +4286,10 @@ function focusChangedField(
   const offset = origin?.field === index ? changeEnd(origin.source, source)
     : knownCell?.index === index ? knownCell.offset
     : previous !== undefined ? sourceOffsetOfRendered(source, text, changeEnd(previous, text)) : source.length;
-  if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) field.setSelectionRange(offset, offset);
+  if (field instanceof HTMLInputElement) {
+    // A slider or a checkbox has no caret.
+    if (field.type === 'text') field.setSelectionRange(field.value.length, field.value.length);
+  } else if (field instanceof HTMLTextAreaElement) field.setSelectionRange(offset, offset);
   else restoreCodeSelection(field, offset);
   const frame = view.scrollDOM.getBoundingClientRect();
   const box = field.getBoundingClientRect();
@@ -4600,7 +4701,7 @@ function beginLivePreviewPointer(event: MouseEvent, editor: EditorView): boolean
           // Revealed or hidden markers can wrap lines above the pointer
           // differently. Keep the pressed text where the user pressed it.
           const settledTop = editor.coordsAtPos(editor.state.selection.main.head)?.top;
-          if (!dragged && pressedTop !== undefined && settledTop !== undefined && Math.abs(settledTop - pressedTop) > 1) {
+          if (!dragged && editor.state.selection.main.head === anchor && pressedTop !== undefined && settledTop !== undefined && Math.abs(settledTop - pressedTop) > 1) {
             editor.scrollDOM.scrollTop += settledTop - pressedTop;
           }
         });
@@ -5891,7 +5992,7 @@ function commitReferenceDefinition(
   const target = /\s/u.test(safeDestination) ? `<${safeDestination}>` : safeDestination;
   const safeTitle = title.replace(/[\r\n"]/gu, '').trim();
   const replacement = `[${safeLabel}]: ${target}${safeTitle ? ` "${safeTitle}"` : ''}`;
-  if (replacement !== line.text) editor.dispatch({ changes: { from: line.from, to: line.to, insert: replacement } });
+  replaceSource(editor, line.from, line.to, replacement);
 }
 
 function commitCallout(editor: EditorView, from: number, type: string, content: string): void {

@@ -128,6 +128,25 @@ describe('editor provider transaction acknowledgements', () => {
     expect(view.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ sourceTransactionId: expect.anything() }));
   });
 
+  it('answers every save that carried a tail, also when nothing had to change', async () => {
+    documentChangeListeners.length = 0;
+    const document = Object.assign(createDocument('ab'), { save: vi.fn(async () => true) });
+    const view = await openView(createProvider(), document);
+    const save = { type: 'save', uri: 'file:///shared.md', expectedText: 'a', text: 'ab' };
+    view.receive(save);
+    await vi.waitFor(() => expect(view.postMessage).toHaveBeenCalledWith({ type: 'documentChanged', version: 1, text: 'ab', refresh: true }));
+
+    view.postMessage.mockClear();
+    view.receive({ ...save, uri: 'file:///renamed.md' });
+    await vi.waitFor(() => expect(view.postMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'ab', refresh: true })));
+
+    view.postMessage.mockClear();
+    vi.spyOn(console, 'error').mockImplementationOnce(() => undefined);
+    document.save.mockRejectedValueOnce(new Error('disk full'));
+    view.receive(save);
+    await vi.waitFor(() => expect(view.postMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'ab' })));
+  });
+
   it('compares changes with logical line breaks', () => {
     expect(sameTextChanges([{ from: 1, to: 2, insert: 'a\nb' }], [{ rangeOffset: 1, rangeLength: 1, text: 'a\r\nb' }])).toBe(true);
     expect(sameTextChanges([{ from: 1, to: 2, insert: 'a' }], [{ rangeOffset: 2, rangeLength: 1, text: 'a' }])).toBe(false);

@@ -2,6 +2,21 @@
 
 All notable changes to Markda are documented in this file.
 
+## 0.1.54 - 2026-12-24
+
+- Text is no longer lost when you type while saving several times in a row,
+  right before or after switching tabs, or in a table, code block, or callout
+  that another program changes at the same moment.
+- Merging outside changes into a document that starts with an empty line no
+  longer damages its first lines, and emoji are no longer split in two.
+- Changes that another program makes at the end of the block you are editing are
+  shown, and you stay in the same cell when only other cells changed.
+- Editing a reference definition after typing above it no longer overwrites
+  another definition, and table of contents entries lead to the right heading.
+- Undo of a step that changed both text and a table returns to the text, and
+  does not scroll when the change is already visible.
+- The outline, problems, and settings are up to date after switching tabs.
+
 ## 0.1.53 - 2026-12-24
 
 - Ctrl+Z and Ctrl+Y in a table cell, code block, callout, footnote, HTML block,

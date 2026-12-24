@@ -1,6 +1,10 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
+const stub = (name: string) => fileURLToPath(new URL(`./test/helpers/${name}.ts`, import.meta.url));
+
 export default defineConfig({
+  resolve: { alias: { vscode: stub('vscodeStub'), 'node:crypto': stub('nodeStub'), 'node:path': stub('nodeStub'), 'node:fs/promises': stub('nodeStub') } },
   optimizeDeps: {
     include: [
       'markdown-it/lib/helpers/parse_link_destination.mjs',

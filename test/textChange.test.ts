@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TextChange } from '../src/protocol.js';
-import { applyTextChange, findTextChanges, mergeBlockEdit, rebaseLocalChange, rebaseLocalChanges } from '../src/textChange.js';
+import { applyTextChange, findMinimalChange, findTextChanges, mergeBlockEdit, rebaseLocalChange, rebaseLocalChanges } from '../src/textChange.js';
 
 describe('rebaseLocalChange', () => {
   it('keeps unsent local input when an external edit lands elsewhere', () => {
@@ -64,6 +64,33 @@ function randomEdit(lines: readonly string[], random: (below: number) => number)
   return result.join('\n');
 }
 
+describe('characters outside the basic plane', () => {
+  it('are replaced whole', () => {
+    // These pairs share their first and their last half, respectively.
+    expect(findMinimalChange('a😀b', 'a😃b')).toEqual({ from: 1, to: 3, insert: '😃' });
+    expect(findMinimalChange('a\u{1F600}b', 'a\u{1FA00}b')).toEqual({ from: 1, to: 3, insert: '\u{1FA00}' });
+    expect(findMinimalChange('😀', '😀😃')).toEqual({ from: 2, to: 2, insert: '😃' });
+    expect(findMinimalChange('😀😃', '😃')).toEqual({ from: 0, to: 2, insert: '' });
+  });
+
+  it('are never split by any change', () => {
+    const random = createRandom(23);
+    const characters = ['😀', '😃', '\u{1FA00}', 'a', 'b', '\n', '日'];
+    const word = () => Array.from({ length: random(7) }, () => characters[random(characters.length)]).join('');
+    const whole = (value: string) => !/\p{Surrogate}/u.test(value);
+    for (let round = 0; round < 20_000; round++) {
+      const before = word();
+      const after = word();
+      for (const change of [findMinimalChange(before, after), ...findTextChanges(before, after)]) {
+        const parts = [before.slice(0, change.from), before.slice(change.from, change.to), change.insert];
+        expect({ before, after, parts, whole: parts.every(whole) }).toMatchObject({ whole: true });
+      }
+      expect(applyTextChange(before, findMinimalChange(before, after))).toBe(after);
+      expect(applyAll(before, findTextChanges(before, after))).toBe(after);
+    }
+  });
+});
+
 describe('findTextChanges', () => {
   it('leaves the lines between two changed lines alone', () => {
     expect(findTextChanges('a  \nb\nc  \nd', 'a\nb\nc\nd')).toEqual([
@@ -118,5 +145,36 @@ describe('rebaseLocalChanges', () => {
       expect(applyAll(remote, rebased.local)).toBe(applyAll(local, rebased.remote));
     }
     expect(merged).toBeGreaterThan(300);
+  });
+});
+
+describe('documents of any shape', () => {
+  it('starting with an empty line keep their text', () => {
+    const before = '\nold\nsame\nlast';
+    const after = 'new\n\nsame\nchanged';
+    expect(applyAll(before, findTextChanges(before, after))).toBe(after);
+  });
+
+  it('end up the same on both sides after a merge', () => {
+    const random = createRandom(31);
+    const characters = ['a', 'b', ' ', '\n', '\n', '😀', '😃'];
+    const edit = (value: string) => {
+      const units = Array.from(value);
+      for (let count = random(3); count >= 0; count--) {
+        units.splice(random(units.length + 1), random(3), ...Array.from({ length: random(3) }, () => characters[random(characters.length)]!));
+      }
+      return units.join('');
+    };
+    let merged = 0;
+    for (let round = 0; round < 20_000; round++) {
+      const base = Array.from({ length: random(24) }, () => characters[random(characters.length)]!).join('');
+      const local = edit(base);
+      const remote = edit(base);
+      const rebased = rebaseLocalChanges(base, local, remote);
+      if (!rebased) continue;
+      merged++;
+      expect(applyAll(remote, rebased.local)).toBe(applyAll(local, rebased.remote));
+    }
+    expect(merged).toBeGreaterThan(3_000);
   });
 });
