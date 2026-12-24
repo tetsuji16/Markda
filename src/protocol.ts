@@ -43,9 +43,10 @@ export type HostToEditorMessage =
       version: number;
       text: string;
       settings: EditorSettings;
+      position?: EditorPosition;
     }
   | { type: 'documentChanged'; version: number; sourceTransactionId: string }
-  | { type: 'documentChanged'; version: number; text: string; sourceTransactionId?: undefined; rejectedTransactionId?: string }
+  | { type: 'documentChanged'; version: number; text: string; sourceTransactionId?: undefined; rejectedTransactionId?: string; refresh?: boolean }
   | { type: 'command'; command: EditorCommand; payload?: unknown }
   | { type: 'configurationChanged'; settings: EditorSettings }
   | { type: 'diagnosticsChanged'; diagnostics: readonly EditorDiagnostic[] };
@@ -103,6 +104,7 @@ export type EditorToHostMessage =
   | { type: 'save'; uri: string; expectedText: string; text: string }
   | { type: 'ready' }
   | { type: 'state'; sourceMode: boolean; focusMode: boolean; typewriterMode: boolean; cursor?: number }
+  | { type: 'position'; position: EditorPosition }
   | { type: 'statistics'; statistics: DocumentStatistics }
   | { type: 'outline'; headings: readonly Heading[] }
   | { type: 'openLink'; href: string }
@@ -113,6 +115,16 @@ export type EditorToHostMessage =
   | { type: 'copyToClipboard'; text: string }
   | { type: 'updateThemeMode'; mode: 'auto' | 'light' | 'dark' }
   | { type: 'updateDefaultKeybindings'; enabled: boolean };
+
+/** Where the user is in a document. */
+export interface EditorPosition {
+  anchor: number;
+  head: number;
+  /** Start of the first visible line or block, and how far it is scrolled past the top. */
+  top: number;
+  topOffset: number;
+  focused: boolean;
+}
 
 export interface TextChange {
   from: number;
@@ -169,6 +181,14 @@ export function parseEditorToHostMessage(value: unknown): EditorToHostMessage | 
       if (typeof value.sourceMode !== 'boolean' || typeof value.focusMode !== 'boolean' || typeof value.typewriterMode !== 'boolean') return undefined;
       if (value.cursor !== undefined && !isNonNegativeInteger(value.cursor)) return undefined;
       return { type: 'state', sourceMode: value.sourceMode, focusMode: value.focusMode, typewriterMode: value.typewriterMode, ...(value.cursor === undefined ? {} : { cursor: value.cursor }) };
+    case 'position':
+      return isPosition(value.position) ? {
+        type: 'position',
+        position: {
+          anchor: value.position.anchor, head: value.position.head, top: value.position.top,
+          topOffset: value.position.topOffset, focused: value.position.focused,
+        },
+      } : undefined;
     case 'statistics':
       return isStatistics(value.statistics) ? { type: 'statistics', statistics: value.statistics } : undefined;
     case 'outline':
@@ -250,6 +270,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function pathIsAbsolute(value: string): boolean {
   return /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/u.test(value);
+}
+
+function isPosition(value: unknown): value is EditorPosition {
+  return isRecord(value) && [value.anchor, value.head, value.top, value.topOffset].every(isNonNegativeInteger)
+    && typeof value.focused === 'boolean';
 }
 
 function isNonNegativeInteger(value: unknown): value is number {

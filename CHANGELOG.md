@@ -2,6 +2,20 @@
 
 All notable changes to Markda are documented in this file.
 
+## 0.1.52 - 2026-12-24
+
+- Switching to another tab and back no longer sends the caret and the view to
+  the top of the document, shows text from before the latest edits, or drops the
+  undo history. You can go on typing right away, also in a table cell.
+- Files opened from the Explorer with a single click return to where you left
+  them. The place is also kept when the window is reloaded.
+- Clicking formatted text, such as bold, in a table cell puts the caret there.
+- Clicking a code block or another block no longer loses the caret after text
+  above it was edited, or when the previous block was edited just before.
+- The view stays still in more cases: the measured height of a block now always
+  reaches the block in use, clicked text stays under the pointer, and a list or
+  quote that becomes a paragraph is redrawn at once instead of later.
+
 ## 0.1.51 - 2026-12-24
 
 - Renaming a linked file now preserves links and images even when its name
