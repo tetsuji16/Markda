@@ -183,7 +183,7 @@ async function clickRandomly(seed: number, clicks: number, type: boolean): Promi
 }
 
 const places: [name: string, selector: string, text: string][] = [
-  ['paragraph', '.cm-line', '改行した次'],
+  ['paragraph', '.cm-line', '最後の段落'],
   ['formatted paragraph', '.cm-line', '太字'],
   ['heading', '.cm-line', '小見出し'],
   ['list', '.cm-line', '箇条書き'],
