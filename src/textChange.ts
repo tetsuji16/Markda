@@ -1,15 +1,28 @@
 import type { TextChange } from './protocol.js';
 
-/** Returns the smallest single replacement that transforms before into after. */
+const isHighSurrogate = (text: string, index: number) => (text.charCodeAt(index) & 0xfc00) === 0xd800;
+const isLowSurrogate = (text: string, index: number) => (text.charCodeAt(index) & 0xfc00) === 0xdc00;
+
+/**
+ * Returns the smallest single replacement that transforms before into after.
+ * Characters such as emoji are never split: many share their first or last half,
+ * and an editor that receives only the other half writes a broken character.
+ */
 export function findMinimalChange(before: string, after: string): TextChange {
   let from = 0;
   const limit = Math.min(before.length, after.length);
   while (from < limit && before.charCodeAt(from) === after.charCodeAt(from)) from++;
+  if (from > 0 && isHighSurrogate(before, from - 1) && (isLowSurrogate(before, from) || isLowSurrogate(after, from))) from--;
   let beforeEnd = before.length;
   let afterEnd = after.length;
   while (beforeEnd > from && afterEnd > from && before.charCodeAt(beforeEnd - 1) === after.charCodeAt(afterEnd - 1)) {
     beforeEnd--;
     afterEnd--;
+  }
+  if (isLowSurrogate(before, beforeEnd)
+    && (beforeEnd > 0 && isHighSurrogate(before, beforeEnd - 1) || afterEnd > 0 && isHighSurrogate(after, afterEnd - 1))) {
+    beforeEnd++;
+    afterEnd++;
   }
   return { from, to: beforeEnd, insert: after.slice(from, afterEnd) };
 }
@@ -75,9 +88,10 @@ const maxLineEdits = 800;
 export function findTextChanges(before: string, after: string): TextChange[] {
   const whole = findMinimalChange(before, after);
   if (whole.from === whole.to && !whole.insert) return [];
-  if (whole.from === whole.to || !whole.insert || !before.slice(whole.from, whole.to).includes('\n')) return [whole];
+  if (whole.from === whole.to || !whole.insert) return [whole];
   // Extend to complete lines, so that each side splits at real line starts.
-  const start = before.lastIndexOf('\n', whole.from - 1) + 1;
+  // `lastIndexOf` reads a negative position as 0 and would find a leading line break.
+  const start = whole.from ? before.lastIndexOf('\n', whole.from - 1) + 1 : 0;
   const nextBreak = before.indexOf('\n', whole.to);
   const end = nextBreak < 0 ? before.length : nextBreak + 1;
   const oldLines = splitLines(before.slice(start, end));
@@ -95,10 +109,25 @@ export function findTextChanges(before: string, after: string): TextChange[] {
     }
     offset += oldText.length;
   };
+  // One cell of a table row changes the padding of the others. Comparing words
+  // keeps such changes apart, so that they do not collide with another cell.
+  const addLine = (oldText: string, newText: string) => {
+    const oldWords = splitWords(oldText);
+    const newWords = splitWords(newText);
+    const words = diffLines(oldWords, newWords);
+    if (!words) { add(oldText, newText); return; }
+    let word = 0;
+    for (const hunk of words) {
+      for (; word < hunk.oldFrom; word++) offset += oldWords[word]!.length;
+      add(oldWords.slice(hunk.oldFrom, hunk.oldTo).join(''), newWords.slice(hunk.newFrom, hunk.newTo).join(''));
+      word = hunk.oldTo;
+    }
+    for (; word < oldWords.length; word++) offset += oldWords[word]!.length;
+  };
   for (const hunk of hunks) {
     for (; line < hunk.oldFrom; line++) offset += oldLines[line]!.length;
     if (hunk.oldTo - hunk.oldFrom === hunk.newTo - hunk.newFrom) {
-      for (let index = 0; index < hunk.oldTo - hunk.oldFrom; index++) add(oldLines[hunk.oldFrom + index]!, newLines[hunk.newFrom + index]!);
+      for (let index = 0; index < hunk.oldTo - hunk.oldFrom; index++) addLine(oldLines[hunk.oldFrom + index]!, newLines[hunk.newFrom + index]!);
     } else {
       add(oldLines.slice(hunk.oldFrom, hunk.oldTo).join(''), newLines.slice(hunk.newFrom, hunk.newTo).join(''));
     }
@@ -113,7 +142,11 @@ function splitLines(text: string): string[] {
   return text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
 }
 
-/** Myers' line diff. Returns `undefined` when the sides have too little in common. */
+function splitWords(line: string): string[] {
+  return line.match(/\s+|\||[^\s|]+/gu) ?? [];
+}
+
+/** Myers' diff of lines or words. Returns `undefined` when the sides have too little in common. */
 function diffLines(before: readonly string[], after: readonly string[]): LineHunk[] | undefined {
   const limit = Math.min(before.length + after.length, maxLineEdits);
   const furthest = new Int32Array(2 * limit + 3);

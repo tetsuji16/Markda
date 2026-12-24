@@ -245,6 +245,15 @@ describe('editor provider theme synchronization', () => {
     Object.assign(panel, { active: true, visible: true });
     changeViewState?.();
     await vi.waitFor(() => expect(refreshes()).toEqual([[{ type: 'documentChanged', version: 2, text: 'new', refresh: true }]]));
+    // Problems and settings may have changed as well, also when the tab is shown without being active.
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'documentChanged' }));
+    postMessage.mockClear();
+    Object.assign(panel, { active: false, visible: false });
+    changeViewState?.();
+    Object.assign(panel, { visible: true });
+    changeViewState?.();
+    await vi.waitFor(() => expect(postMessage.mock.calls.map(([message]) => (message as { type: string }).type).sort())
+      .toEqual(['configurationChanged', 'diagnosticsChanged', 'documentChanged']));
   });
 
   it('reopens a document where it was left', async () => {

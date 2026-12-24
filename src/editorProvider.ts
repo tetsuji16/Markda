@@ -89,7 +89,11 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
       const shown = panel.visible && !view.visible;
       view.visible = panel.visible;
       // VS Code drops messages to a hidden webview, acknowledgements included.
-      if (shown) this.refreshDocument(view);
+      if (shown) {
+        this.refreshDocument(view);
+        this.postSettings(view);
+        this.postDiagnostics(view);
+      }
       if (panel.active) {
         this.activeView = view;
         this.onDidActivateDocument?.(document.uri);
@@ -113,7 +117,8 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
       }
       view.messageQueue = view.messageQueue.then(() => this.onMessage(view, message)).catch((error: unknown) => {
         console.error('markda: Failed to handle a webview message.', error);
-        if (message.type === 'edit') this.resync(view);
+        // The webview waits for an answer to each of these.
+        if (message.type === 'edit' || message.type === 'save' || message.type === 'finalSync') this.resync(view);
       });
     });
     // Install the message listener before loading the webview. The webview posts
@@ -262,7 +267,13 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
   }
 
   private async saveDocument(view: EditorView, uri: string, expectedText: string, text: string): Promise<void> {
-    await this.exclusive(() => this.saveDocumentNow(view, uri, expectedText, text));
+    try {
+      await this.exclusive(() => this.saveDocumentNow(view, uri, expectedText, text));
+    } finally {
+      // The webview holds back later typing until it hears about the unsent tail
+      // it added. Not every way out above changes the document, so always answer.
+      if (text !== expectedText) this.refresh(view);
+    }
   }
 
   private async saveDocumentNow(view: EditorView, uri: string, expectedText: string, text: string): Promise<void> {
@@ -563,7 +574,8 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
 
   /** Reconciles a webview after everything it sent so far has been applied. */
   private refreshDocument(view: EditorView): void {
-    view.messageQueue = view.messageQueue.then(() => this.exclusive(async () => this.refresh(view)));
+    view.messageQueue = view.messageQueue.then(() => this.exclusive(async () => this.refresh(view)))
+      .catch((error: unknown) => { console.error('markda: Failed to refresh a webview.', error); });
   }
 
   private refresh(view: EditorView): void {
