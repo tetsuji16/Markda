@@ -144,6 +144,8 @@ it('keeps the editor and the document the same', async () => {
           log.push('cell');
         }
       } else if (action < 11 && panel.visible) {
+        // Nobody can type here without leaving the cell, which writes it first.
+        view.contentDOM.focus();
         const mark = `<${round}.${step}>`;
         const line = view.state.doc.line(1 + random(view.state.doc.lines));
         // Outside of the table, which is written in a normalized form.
