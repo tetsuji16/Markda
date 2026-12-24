@@ -209,5 +209,71 @@ describe('editor provider theme synchronization', () => {
     await vi.waitFor(() => expect(afterRestart.postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'configurationChanged', settings: expect.objectContaining({ themeMode: 'light' }),
     })));
+    // The HTML of a webview that is loaded again has the text as first opened.
+    expect(afterRestart.postMessage).toHaveBeenCalledWith({ type: 'documentChanged', version: 1, text: '# Restart', refresh: true });
+  });
+
+  it('sends the current text when a hidden editor is shown again', async () => {
+    let changeViewState: (() => void) | undefined;
+    const document = { uri: { toString: () => 'file:///hidden.md' }, version: 1, getText: () => 'old' };
+    const postMessage = vi.fn(async (_message: unknown) => true);
+    const panel = {
+      active: true, visible: true,
+      webview: {
+        options: {}, html: '', cspSource: 'test-source', postMessage,
+        asWebviewUri: (uri: unknown) => uri,
+        onDidReceiveMessage: vi.fn(() => ({ dispose: vi.fn() })),
+      },
+      onDidChangeViewState: vi.fn((listener: () => void) => { changeViewState = listener; return { dispose: vi.fn() }; }),
+      onDidDispose: vi.fn(() => ({ dispose: vi.fn() })),
+    };
+    const provider = new MarkdaEditorProvider(
+      { extensionUri: { toString: () => 'file:///extension' }, globalStorageUri: { toString: () => 'file:///storage' } } as never,
+      { update: vi.fn(), setCursor: vi.fn() } as never,
+      { text: '', tooltip: '', show: vi.fn(), hide: vi.fn() } as never,
+    );
+    await provider.resolveCustomTextEditor(document as never, panel as never, {} as never);
+    const refreshes = () => postMessage.mock.calls.filter(([message]) => (message as { refresh?: boolean }).refresh);
+
+    changeViewState?.();
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    expect(refreshes()).toHaveLength(0);
+
+    Object.assign(panel, { active: false, visible: false });
+    changeViewState?.();
+    Object.assign(document, { version: 2, getText: () => 'new' });
+    Object.assign(panel, { active: true, visible: true });
+    changeViewState?.();
+    await vi.waitFor(() => expect(refreshes()).toEqual([[{ type: 'documentChanged', version: 2, text: 'new', refresh: true }]]));
+  });
+
+  it('reopens a document where it was left', async () => {
+    const provider = new MarkdaEditorProvider(
+      { extensionUri: { toString: () => 'file:///extension' }, globalStorageUri: { toString: () => 'file:///storage' } } as never,
+      { update: vi.fn(), setCursor: vi.fn() } as never,
+      { text: '', tooltip: '', show: vi.fn(), hide: vi.fn() } as never,
+    );
+    const openDocument = async (uri: string) => {
+      let receive: ((message: unknown) => void) | undefined;
+      const panel = {
+        active: true, visible: true,
+        webview: {
+          options: {}, html: '', cspSource: 'test-source', postMessage: vi.fn(async () => true),
+          asWebviewUri: (value: unknown) => value,
+          onDidReceiveMessage: vi.fn((listener: (message: unknown) => void) => { receive = listener; return { dispose: vi.fn() }; }),
+        },
+        onDidChangeViewState: vi.fn(() => ({ dispose: vi.fn() })),
+        onDidDispose: vi.fn(() => ({ dispose: vi.fn() })),
+      };
+      await provider.resolveCustomTextEditor({ uri: { toString: () => uri }, version: 1, getText: () => 'text' } as never, panel as never, {} as never);
+      return { html: panel.webview.html, receive: receive! };
+    };
+
+    const first = await openDocument('file:///a.md');
+    expect(first.html).not.toContain('"position"');
+    first.receive({ type: 'position', position: { anchor: 3, head: 4, top: 2, topOffset: 1, focused: true } });
+    await new Promise((resolve) => { setTimeout(resolve, 5); });
+    expect((await openDocument('file:///b.md')).html).not.toContain('"position"');
+    expect((await openDocument('file:///a.md')).html).toContain('"position":{"anchor":3,"head":4,"top":2,"topOffset":1,"focused":false}');
   });
 });

@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
-import { areValidTextChanges, decodeImageSource, isManagedImagePath, parseEditorToHostMessage, type EditorCommand, type EditorDiagnostic, type EditorToHostMessage, type HostToEditorMessage, type SelectionAnchor, type TextChange } from './protocol.js';
+import { areValidTextChanges, decodeImageSource, isManagedImagePath, parseEditorToHostMessage, type EditorCommand, type EditorDiagnostic, type EditorPosition, type EditorToHostMessage, type HostToEditorMessage, type SelectionAnchor, type TextChange } from './protocol.js';
 import { getEditorSettings, getThemeMode } from './settings.js';
 import { getStatistics } from './statistics.js';
 import { findMinimalChange } from './textChange.js';
@@ -14,6 +14,7 @@ interface EditorView {
   panel: vscode.WebviewPanel;
   document: vscode.TextDocument;
   messageQueue: Promise<void>;
+  visible: boolean;
 }
 
 interface ApplyingTransaction {
@@ -35,6 +36,8 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
    */
   private applying: ApplyingTransaction | undefined;
   private editQueue: Promise<unknown> = Promise.resolve();
+  /** Selecting another file closes a preview tab. Like VS Code's own editor, reopen files where they were left. */
+  private readonly positions = new Map<string, EditorPosition>();
   private themeMode: ReturnType<typeof getThemeMode>;
 
   constructor(
@@ -78,11 +81,15 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
         ...workspaceFolderUris(document.uri),
       ],
     };
-    const view: EditorView = { panel, document, messageQueue: Promise.resolve() };
+    const view: EditorView = { panel, document, messageQueue: Promise.resolve(), visible: panel.visible };
     this.views.add(view);
     this.activeView = view;
     this.onDidActivateDocument?.(document.uri);
     panel.onDidChangeViewState(() => {
+      const shown = panel.visible && !view.visible;
+      view.visible = panel.visible;
+      // VS Code drops messages to a hidden webview, acknowledgements included.
+      if (shown) this.refreshDocument(view);
       if (panel.active) {
         this.activeView = view;
         this.onDidActivateDocument?.(document.uri);
@@ -134,7 +141,9 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
         // The initial document is embedded in the webview HTML so the editor can
         // paint immediately. A hidden tab may have had its webview discarded and
         // recreated from older HTML, so always reconcile it with the current
-        // in-memory settings when command messaging becomes live again.
+        // in-memory settings when command messaging becomes live again. The
+        // same holds for the text: that HTML has the document as first opened.
+        this.refresh(view);
         this.postSettings(view);
         this.postDiagnostics(view);
         this.refreshStatus();
@@ -151,6 +160,14 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
       case 'outline':
         if (view === this.getActiveView()) this.outline.update(message.headings);
         return;
+      case 'position': {
+        const uri = view.document.uri.toString();
+        this.positions.delete(uri);
+        this.positions.set(uri, message.position);
+        const oldest = this.positions.size > 200 ? this.positions.keys().next().value : undefined;
+        if (oldest !== undefined) this.positions.delete(oldest);
+        return;
+      }
       case 'statistics':
         if (view === this.getActiveView()) this.setStatus(message.statistics.words, message.statistics.characters);
         return;
@@ -544,6 +561,15 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
     this.post(view, { type: 'configurationChanged', settings: getEditorSettings(view.document.uri, this.themeMode) });
   }
 
+  /** Reconciles a webview after everything it sent so far has been applied. */
+  private refreshDocument(view: EditorView): void {
+    view.messageQueue = view.messageQueue.then(() => this.exclusive(async () => this.refresh(view)));
+  }
+
+  private refresh(view: EditorView): void {
+    this.post(view, { type: 'documentChanged', version: view.document.version, text: view.document.getText(), refresh: true });
+  }
+
   /** Sends the whole document. `rejectedTransactionId` names the edit that could not be applied. */
   private resync(view: EditorView, rejectedTransactionId?: string): void {
     this.post(view, {
@@ -553,6 +579,7 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
   }
 
   private initializationMessage(view: EditorView): Extract<HostToEditorMessage, { type: 'initialize' }> {
+    const position = this.positions.get(view.document.uri.toString());
     return {
       type: 'initialize', uri: view.document.uri.toString(),
       resourceBaseUri: `${view.panel.webview.asWebviewUri(vscode.Uri.joinPath(view.document.uri, '..')).toString()}/`,
@@ -563,6 +590,8 @@ export class MarkdaEditorProvider implements vscode.CustomTextEditorProvider, vs
       direction: isRtlLocale(vscode.env.language) ? 'rtl' : 'ltr',
       version: view.document.version,
       text: view.document.getText(), settings: getEditorSettings(view.document.uri, this.themeMode),
+      // VS Code decides whether a newly opened tab gets the focus.
+      ...(position ? { position: { ...position, focused: false } } : {}),
     };
   }
 

@@ -15,6 +15,8 @@ describe('webview message validation', () => {
     { type: 'edit', uri: 'file:///document.md', baseVersion: 3, transactionId: 'x', changes: [{ from: -1, to: 0, insert: '' }], selection: { anchor: 0, head: 0 } },
     { type: 'statistics', statistics: { words: Number.NaN } },
     { type: 'openLink', href: 42 },
+    { type: 'position', position: { anchor: 0, head: -1, top: 0, topOffset: 0, focused: true } },
+    { type: 'position', position: { anchor: 0, head: 0, top: 0, topOffset: 0 } },
     { type: 'unknown' },
     null,
   ])('rejects malformed host-bound input: %j', (message) => {

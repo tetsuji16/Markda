@@ -23,7 +23,7 @@ import { tagTaskMarkers } from '../taskMarkers.js';
 import { light as lightEmojiPlugin } from 'markdown-it-emoji';
 import lightEmojiNames from 'markdown-it-emoji/lib/data/light.mjs';
 import type {
-  DocumentStatistics, EditorCommand, EditorDiagnostic, EditorSettings, EditorToHostMessage, Heading, HostToEditorMessage, TextChange,
+  DocumentStatistics, EditorCommand, EditorDiagnostic, EditorPosition, EditorSettings, EditorToHostMessage, Heading, HostToEditorMessage, TextChange,
 } from '../protocol.js';
 import {
   collectMathReferences, headingAnchors, htmlAnchors, inlineMathEnd, inlineMathRanges, installDocumentFeatures, normalizeMathBlocks, prepareMathExpression,
@@ -56,19 +56,31 @@ interface ViewState {
   previewVisible: boolean;
 }
 
+/** Kept for a webview that VS Code has to load again. */
+type SavedState = ViewState & { position?: EditorPosition };
+
 type InitializationMessage = Extract<HostToEditorMessage, { type: 'initialize' }>;
 const initialDocument = (globalThis as typeof globalThis & { __markdaInitial?: InitializationMessage }).__markdaInitial;
 const uiDirection = initialDocument?.direction ?? 'ltr';
 const messages = initialDocument?.messages;
 const t = (key: MessageKey, ...values: readonly (string | number)[]) => formatMessage(messages?.[key] ?? enMessages[key], ...values);
 
-const vscode = acquireVsCodeApi<ViewState>();
+const vscode = acquireVsCodeApi<SavedState>();
 const savedViewState = vscode.getState();
 // v1 could strand the editor in source mode without a clear visual indication.
 // Reset that legacy state once; states saved by this version remain persistent.
-const initialViewState: ViewState = savedViewState?.schemaVersion === 2 ? savedViewState : {
+const initialViewState: ViewState = savedViewState?.schemaVersion === 2 ? {
+  schemaVersion: 2, sourceMode: savedViewState.sourceMode, focusMode: savedViewState.focusMode,
+  typewriterMode: savedViewState.typewriterMode, previewVisible: savedViewState.previewVisible,
+} : {
   schemaVersion: 2, sourceMode: false, focusMode: false, typewriterMode: false, previewVisible: false,
 };
+/** Set until the reloaded webview has the current text and the user's place in it. */
+let positionToRestore = savedViewState?.position ?? initialDocument?.position;
+let positionTimer: number | undefined;
+let lastFocused: HTMLElement | undefined;
+/** The caret in a block's own editor when it lost the focus. The block may be rebuilt before it returns. */
+let lastBlockCaret: { from: number; field: number; offset: number | undefined } | undefined;
 const externalUpdate = Annotation.define<boolean>();
 const setMode = StateEffect.define<Partial<ViewState>>();
 const refreshLivePreview = StateEffect.define<null>();
@@ -657,10 +669,12 @@ const refreshAfterEditorFocusChange = (event: FocusEvent) => {
 // CodeMirror retains its logical selection when focus moves into a table/code
 // widget or the toolbar. Refresh so that stale selection cannot keep Markdown
 // source syntax exposed after the visible selection has ended.
+view.contentDOM.addEventListener('mousedown', (event) => beginPress(event, view), true);
 view.contentDOM.addEventListener('focusin', refreshAfterEditorFocusChange);
 view.contentDOM.addEventListener('focusout', refreshAfterEditorFocusChange);
 preview.addEventListener('scroll', () => syncScroll(preview, view.scrollDOM));
 view.scrollDOM.addEventListener('scroll', () => syncScroll(view.scrollDOM, preview));
+view.scrollDOM.addEventListener('scroll', scheduleSavePosition, { passive: true });
 preview.addEventListener('keydown', (event) => {
   if ((event.key === 'Enter' || event.key === ' ') && (event.target as HTMLElement).matches('a[data-href]')) {
     event.preventDefault();
@@ -686,6 +700,47 @@ window.addEventListener('beforeunload', () => {
   window.clearTimeout(previewTimer);
   window.clearTimeout(derivedStateTimer);
 });
+// Hiding the tab takes the focus from the editor. VS Code gives it back to the
+// page only, so typing would go nowhere until the next click.
+const blockFields = (block: HTMLElement) => Array.from(block.querySelectorAll<HTMLElement>('[contenteditable="true"],input,textarea'));
+
+document.addEventListener('focusin', (event) => { if (event.target instanceof HTMLElement) lastFocused = event.target; });
+let lastBlurAt = -Infinity;
+let leftWhileEditing = false;
+// Capturing `blur` runs before a cell replaces its source with rendered text.
+document.addEventListener('blur', ({ target }) => {
+  lastBlurAt = performance.now();
+  const block = target instanceof HTMLElement ? target.closest<HTMLElement>('.markda-selectable-block') : null;
+  lastBlockCaret = block && target instanceof HTMLElement ? {
+    from: Number(block.dataset.markdaSourceFrom),
+    field: blockFields(block).indexOf(target),
+    offset: target instanceof HTMLTextAreaElement ? target.selectionStart : codeSelectionOffset(target),
+  } : undefined;
+}, true);
+window.addEventListener('blur', () => {
+  // VS Code takes the focus from the element just before the window loses it.
+  leftWhileEditing = document.activeElement !== document.body || performance.now() - lastBlurAt < 100;
+});
+window.addEventListener('focus', () => {
+  if (leftWhileEditing) window.setTimeout(resumeEditing);
+  leftWhileEditing = false;
+});
+
+function resumeEditing(): void {
+  if (!lastFocused || !document.hasFocus() || document.activeElement !== document.body) return;
+  if (!lastBlockCaret) {
+    if (lastFocused.isConnected) lastFocused.focus({ preventScroll: true });
+    return;
+  }
+  const { from, field, offset } = lastBlockCaret;
+  const block = view.dom.querySelector<HTMLElement>(`.markda-selectable-block[data-markda-source-from="${from}"]`);
+  const target = block ? blockFields(block)[field] : undefined;
+  if (!target) return;
+  target.focus({ preventScroll: true });
+  if (target instanceof HTMLTextAreaElement) target.setSelectionRange(offset ?? 0, offset ?? 0);
+  else if (target.isContentEditable) restoreCodeSelection(target, offset);
+}
+
 window.addEventListener('pagehide', synchronizeBeforeSuspend);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') synchronizeBeforeSuspend(); });
 
@@ -713,6 +768,11 @@ function onHostMessage(message: HostToEditorMessage): void {
       // on this same version. The newer edit is still on its way.
       if ('text' in message && message.rejectedTransactionId && inFlightTransaction
         && message.rejectedTransactionId !== inFlightTransaction && message.version === documentVersion) return;
+      // Nothing was missed. An edit that is on its way still gets its own answer.
+      if ('text' in message && message.refresh && message.version === documentVersion && message.text === syncedText) {
+        finishRestoringPosition();
+        return;
+      }
       documentVersion = message.version;
       if (message.sourceTransactionId && message.sourceTransactionId === inFlightTransaction) {
         syncedText = applyTextChanges(syncedText, inFlightChanges ?? []);
@@ -761,6 +821,7 @@ function onHostMessage(message: HostToEditorMessage): void {
         if (hadLocalEdits && localText !== remoteText) setSyncState('conflict');
         replaceDocument(message.text);
         window.setTimeout(() => setSyncState('saved'), 1200);
+        if (message.refresh) finishRestoringPosition();
       }
       return;
     case 'configurationChanged':
@@ -835,6 +896,9 @@ function onEditorUpdate(update: ViewUpdate): void {
   // Only an update without transactions follows a measurement. During others,
   // heights can still be estimates.
   if (!update.transactions.length) recordBlockHeights(update.view);
+  if (update.docChanged || update.selectionSet || update.focusChanged) scheduleSavePosition();
+  if (update.docChanged) moveBlocks(update);
+  if (update.docChanged && lastBlockCaret) lastBlockCaret.from = update.changes.mapPos(lastBlockCaret.from, 1);
   if (update.docChanged && pointerAnchor !== undefined) pointerAnchor = update.changes.mapPos(pointerAnchor);
   if (update.docChanged && update.transactions.some((transaction) => transaction.annotation(externalUpdate))) followActiveBlock(update);
   if (update.docChanged && !update.transactions.some((transaction) => transaction.annotation(externalUpdate))) {
@@ -942,8 +1006,57 @@ function flushActiveEditable(): void {
   else if (active.isContentEditable || active.matches('input, textarea, select')) active.blur();
 }
 
+function savePosition(): void {
+  window.clearTimeout(positionTimer);
+  if (positionToRestore) return;
+  const { main } = view.state.selection;
+  const { scrollTop } = view.scrollDOM;
+  // The first line may be a table or code block taller than the window.
+  const first = view.lineBlockAtHeight(scrollTop - view.documentPadding.top);
+  // Inside a block's own editor the main selection is still where it was before.
+  const block = activeBlockFrom;
+  const position: EditorPosition = {
+    anchor: block ?? main.anchor,
+    head: block ?? main.head,
+    top: first.from,
+    topOffset: Math.max(0, Math.round(scrollTop - first.top)),
+    focused: block === undefined && lastFocused === view.contentDOM,
+  };
+  vscode.setState({ ...view.state.field(modeField), position });
+  vscode.postMessage({ type: 'position', position });
+}
+
+function scheduleSavePosition(): void {
+  window.clearTimeout(positionTimer);
+  positionTimer = window.setTimeout(savePosition, 200);
+}
+
+function restorePosition(position: EditorPosition): void {
+  const clamp = (value: number) => Math.max(0, Math.min(value, view.state.doc.length));
+  if (position.focused) view.contentDOM.focus({ preventScroll: true });
+  view.dispatch({
+    selection: EditorSelection.single(clamp(position.anchor), clamp(position.head)),
+    effects: EditorView.scrollIntoView(clamp(position.top), { y: 'start', yMargin: -position.topOffset }),
+  });
+  // That aims at the text, not at the space above it, and uses estimated heights
+  // for what was never on screen. Correct it once the place itself is measured.
+  const align = () => { view.scrollDOM.scrollTop = view.lineBlockAt(clamp(position.top)).top + position.topOffset; };
+  window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+    align();
+    window.requestAnimationFrame(align);
+  }));
+}
+
+/** The HTML can hold an older text, so the place is only final once the host has answered. */
+function finishRestoringPosition(): void {
+  if (!positionToRestore) return;
+  restorePosition(positionToRestore);
+  positionToRestore = undefined;
+}
+
 function synchronizeBeforeSuspend(): void {
   flushActiveEditable();
+  savePosition();
   flushEdit();
   const expectedText = applyTextChanges(syncedText, inFlightChanges ?? []);
   const text = serializeAgainst(expectedText, view.state.doc.toString(), lineSeparator);
@@ -1150,7 +1263,7 @@ function updateMode(change: Partial<ViewState>): void {
   const next = { ...view.state.field(modeField), ...change };
   view.dispatch({ effects: setMode.of(change) });
   applyViewState(next);
-  vscode.setState(next);
+  savePosition();
   vscode.postMessage({ type: 'state', sourceMode: next.sourceMode, focusMode: next.focusMode, typewriterMode: next.typewriterMode });
 }
 
@@ -2753,11 +2866,58 @@ function replaceSource(editor: EditorView, from: number, to: number, insert: str
   editor.dispatch({ changes: { from: from + change.from, to: from + change.to, insert: change.insert } });
 }
 
+/**
+ * True from a mouse press until the browser has moved the focus and the caret.
+ * Rebuilding blocks in between, when the previous one loses the focus, would
+ * remove the element that is being clicked.
+ */
+let pressing = false;
+
+function afterPress(action: () => void): void {
+  if (pressing) window.setTimeout(action);
+  else queueMicrotask(action);
+}
+
+function beginPress(event: MouseEvent, editor: EditorView): void {
+  pressing = true;
+  window.setTimeout(() => { pressing = false; });
+  const block = event.target instanceof Element ? event.target.closest<HTMLElement>('.markda-selectable-block') : null;
+  if (!block || event.button !== 0) return;
+  // Leaving a paragraph hides its markers, which can change its height. Keep
+  // the pressed block where it is, like `beginLivePreviewPointer` does for text.
+  const { top } = block.getBoundingClientRect();
+  window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+    const shift = block.isConnected ? block.getBoundingClientRect().top - top : 0;
+    if (Math.abs(shift) > 1) editor.scrollDOM.scrollTop += shift;
+  }));
+}
+
+/**
+ * Tells every block where it is after an edit. Typing in a paragraph moves the
+ * blocks below it without rebuilding them, and a block that still has its old
+ * position is not recognized as the one being edited.
+ */
+function moveBlocks(update: ViewUpdate): void {
+  for (const cursor = update.state.field(blockDecorationsField).iter(); cursor.value; cursor.next()) {
+    const widget: unknown = cursor.value.spec.widget;
+    if (widget instanceof SelectableBlockWidget) widget.moveTo(cursor.from, cursor.to);
+  }
+  update.view.contentDOM.querySelectorAll<HTMLElement>('.markda-selectable-block').forEach((element) => {
+    const from = Number(element.dataset.markdaSourceFrom);
+    const moved = update.changes.mapPos(from, 1);
+    const owner = blockWidgetOwners.get(element);
+    if (moved === from || !owner?.moveTo) return;
+    owner.moveTo(moved);
+    element.dataset.markdaSourceFrom = String(moved);
+    element.dataset.markdaSourceTo = String(update.changes.mapPos(Number(element.dataset.markdaSourceTo), -1));
+  });
+}
+
 function requestLivePreviewRefresh(editor: EditorView): void {
   // A widget can lose focus while CodeMirror is synchronously reconciling its
   // DOM. Dispatching from that blur handler re-enters EditorView.update and
   // throws. A microtask runs immediately after the reconciliation completes.
-  queueMicrotask(() => {
+  afterPress(() => {
     if (editor.dom.isConnected) editor.dispatch({ effects: refreshLivePreview.of(null) });
   });
 }
@@ -3431,6 +3591,31 @@ function restoreCodeSelection(code: HTMLElement, offset: number | undefined): vo
   }
 }
 
+function textOffsetAtPoint(element: HTMLElement, event: MouseEvent): number | undefined {
+  const legacy = (document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null });
+  const position = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+  const range = position ? undefined : legacy.caretRangeFromPoint?.(event.clientX, event.clientY);
+  const node = position?.offsetNode ?? range?.startContainer;
+  if (!node || !element.contains(node)) return undefined;
+  const prefix = document.createRange();
+  prefix.selectNodeContents(element);
+  prefix.setEnd(node, position?.offset ?? range!.startOffset);
+  return prefix.toString().length;
+}
+
+/** Finds a character of the rendered text in its Markdown source, skipping markers such as `**`. */
+function sourceOffsetOfRendered(source: string, rendered: string, offset: number): number {
+  let end = 0;
+  for (let index = 0; index < rendered.length; index++) {
+    const found = source.indexOf(rendered[index]!, end);
+    // Rendered text such as an emoji is not in the source.
+    if (found < 0) continue;
+    if (index >= offset) return found;
+    end = found + 1;
+  }
+  return end;
+}
+
 function refreshCodeHighlight(code: HTMLElement, language: string): void {
   const offset = codeSelectionOffset(code);
   const source = editablePlainText(code);
@@ -3757,7 +3942,18 @@ class TableWidget extends WidgetType {
         };
         // Pointerdown runs before the browser places the caret, so expose the raw
         // Markdown first and let the click land at the expected source position.
-        element.addEventListener('pointerdown', enterEditing);
+        // With formatted text, that would remove the very element that was pressed
+        // and the browser would place no caret at all, so place it here instead.
+        element.addEventListener('pointerdown', () => { if (!element.childElementCount) enterEditing(); });
+        element.addEventListener('mousedown', (event) => {
+          if (editing || event.button !== 0) return;
+          const rendered = element.textContent ?? '';
+          const offset = textOffsetAtPoint(element, event);
+          if (offset === undefined) return;
+          event.preventDefault();
+          element.focus({ preventScroll: true });
+          restoreCodeSelection(element, sourceOffsetOfRendered(cellSource, rendered, offset));
+        });
         element.addEventListener('focus', () => {
           enterEditing();
           activeBlockFrom = this.table.from;
@@ -4248,6 +4444,7 @@ function beginLivePreviewPointer(event: MouseEvent, editor: EditorView): boolean
   if (pressed === null || !ownerWindow) return false;
 
   const generation = ++livePreviewPointerGeneration;
+  const pressedTop = editor.coordsAtPos(pressed)?.top;
   let dragged = false;
   event.preventDefault();
   beginLivePreviewFreeze?.(editor);
@@ -4298,6 +4495,12 @@ function beginLivePreviewPointer(event: MouseEvent, editor: EditorView): boolean
           // to select both the old and the new line positions.
           editor.dispatch({ selection: editor.state.selection });
           syncNativeSelection(editor);
+          // Revealed or hidden markers can wrap lines above the pointer
+          // differently. Keep the pressed text where the user pressed it.
+          const settledTop = editor.coordsAtPos(editor.state.selection.main.head)?.top;
+          if (!dragged && pressedTop !== undefined && settledTop !== undefined && Math.abs(settledTop - pressedTop) > 1) {
+            editor.scrollDOM.scrollTop += settledTop - pressedTop;
+          }
         });
       });
     });
@@ -4364,12 +4567,12 @@ function createLivePreviewPlugin() {
       // Most keystrokes only change prose. The mapped state-field decorations
       // remain valid in that case, so rebuilding every document-wide block
       // widget would make typing cost grow with the whole document size.
-      const blockRefreshNeeded = update.docChanged && updateTouchesBlockDecorations(update);
+      const blockRefreshNeeded = update.docChanged && (updateTouchesBlockDecorations(update) || changesLineKind(update));
       if ((blockRefreshNeeded || modeChanged || refreshRequested || settleRequested
         || (update.selectionSet && !this.pointerActive && selectionTouchesBlockCandidate(update)))
         && !this.applyingBlockRefresh && !this.blockRefreshQueued) {
         this.blockRefreshQueued = true;
-        queueMicrotask(() => {
+        afterPress(() => {
           this.blockRefreshQueued = false;
           if (!update.view.dom.isConnected) return;
           this.applyingBlockRefresh = true;
@@ -4580,8 +4783,8 @@ class SelectableBlockWidget extends WidgetType {
 
   constructor(
     readonly inner: WidgetType,
-    private readonly sourceFrom: number,
-    private readonly sourceTo: number,
+    private sourceFrom: number,
+    private sourceTo: number,
     /** Last height on screen, including the space above; -1 while unknown. */
     public height = -1,
   ) { super(); }
@@ -4598,6 +4801,14 @@ class SelectableBlockWidget extends WidgetType {
     return !this.outdated && !other.outdated
       && this.sourceFrom === other.sourceFrom && this.sourceTo === other.sourceTo
       && this.inner.constructor === other.inner.constructor && this.inner.eq(other.inner);
+  }
+
+  moveTo(from: number, to: number): void {
+    const inner: WidgetType & { moveTo?(from: number): void } = this.inner;
+    if (from === this.sourceFrom || !inner.moveTo) return;
+    inner.moveTo(from);
+    this.sourceFrom = from;
+    this.sourceTo = to;
   }
 
   /**
@@ -4638,7 +4849,16 @@ function recordBlockHeights(editor: EditorView): void {
   for (const line of editor.viewportLineBlocks) {
     let space = 0;
     for (const block of Array.isArray(line.type) ? line.type as readonly BlockInfo[] : [line]) {
-      if (block.widget instanceof SelectableBlockWidget) block.widget.height = space + block.height;
+      if (block.widget instanceof SelectableBlockWidget) {
+        const height = space + block.height;
+        block.widget.height = height;
+        // After a refresh that changed nothing here, CodeMirror still measures
+        // the earlier, equal widget. The next refresh starts from the newer one.
+        editor.state.field(blockDecorationsField).between(block.from, block.from, (from, _to, decoration) => {
+          const widget: unknown = decoration.spec.widget;
+          if (from === block.from && widget instanceof SelectableBlockWidget) widget.height = height;
+        });
+      }
       space = block.widget || block.length ? 0 : space + block.height;
     }
   }
@@ -5477,13 +5697,27 @@ function hasBlockCandidateNear(doc: EditorState['doc'], from: number, to: number
  */
 function shouldRefreshSoftBreakDecorations(update: ViewUpdate, modeChanged: boolean, refreshRequested: boolean): boolean {
   if (!update.docChanged) return modeChanged || refreshRequested;
-  let needsRefresh = false;
+  let needsRefresh = changesLineKind(update);
   update.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
     if (needsRefresh) return;
     needsRefresh = softBreakMayChangeNear(update.startState.doc, fromA, toA)
       || softBreakMayChangeNear(update.state.doc, fromB, toB);
   });
   return needsRefresh;
+}
+
+/**
+ * True when an edit turns a list item, quote, or heading into a paragraph or
+ * back. The lines around it then join or separate. Left for a later refresh,
+ * that would move the text while the user is working somewhere else.
+ */
+function changesLineKind(update: ViewUpdate): boolean {
+  const kind = (line: string) => /^\s*(?:[-+*](?=\s|$)|\d{1,9}[.)](?=\s|$)|>|#{1,6}(?=\s|$))/u.exec(line)?.[0].replace(/\d+/u, '1').trim() ?? '';
+  let changed = false;
+  update.changes.iterChangedRanges((fromA, _toA, fromB) => {
+    changed ||= kind(update.startState.doc.lineAt(fromA).text) !== kind(update.state.doc.lineAt(fromB).text);
+  });
+  return changed;
 }
 
 function softBreakMayChangeNear(doc: EditorState['doc'], from: number, to: number): boolean {
@@ -5689,5 +5923,6 @@ if (initialDocument) {
   applySettings(true);
   scheduleDerivedStateUpdate();
   if (containsEmojiShortcode(initialDocument.text)) void loadFullEmoji();
+  if (positionToRestore) restorePosition(positionToRestore);
 }
 vscode.postMessage({ type: 'ready' });

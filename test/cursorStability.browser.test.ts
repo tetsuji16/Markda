@@ -296,3 +296,80 @@ describe('the view does not scroll away after typing', () => {
     expect(view.state.doc.toString()).toBe('intro\n\n```js\nlet a\n漢\n```\n\nend');
   });
 });
+
+describe('the measured height reaches the current widget', () => {
+  it('after a refresh that did not change the block', async () => {
+    const filler = (count: number) => Array.from({ length: count }, (_, index) => `Paragraph ${index}`).join('\n\n');
+    const code = Array.from({ length: 30 }, (_, index) => `line ${index}`).join('\n');
+    const text = `${filler(90)}\n\n\`\`\`js\n${code}\n\`\`\`\n\n${filler(40)}`;
+    await open(text);
+    // The block is off screen and not measured yet. This refresh creates a new,
+    // equal widget, while CodeMirror keeps measuring the first one.
+    send({ type: 'configurationChanged', settings } as never);
+    await wait(50);
+    const { EditorView } = await import('@codemirror/view');
+    view.dispatch({ effects: EditorView.scrollIntoView(text.indexOf('```js'), { y: 'start' }) });
+    await wait(200);
+    const block = view.dom.querySelector<HTMLElement>('.markda-fenced-code')!;
+    const element = block.querySelector<HTMLElement>('code')!;
+    element.focus({ preventScroll: true });
+    window.getSelection()!.selectAllChildren(element);
+    window.getSelection()!.collapseToEnd();
+    view.scrollDOM.scrollTop += block.getBoundingClientRect().bottom - view.scrollDOM.getBoundingClientRect().top - 150;
+    await wait(200);
+    const before = view.scrollDOM.scrollTop;
+    await userEvent.keyboard('x');
+    await wait(200);
+    expect(Math.abs(view.scrollDOM.scrollTop - before)).toBeLessThanOrEqual(2);
+    expect(document.activeElement).toBe(element);
+  });
+});
+
+describe('returning to the editor', () => {
+  const leave = () => {
+    (document.activeElement as HTMLElement).blur();
+    window.dispatchEvent(new Event('blur'));
+  };
+
+  it('goes on in the same table cell', async () => {
+    await open('intro\n\n| a | b |\n| --- | --- |\n| cc | dd |\n\nend');
+    const cell = view.dom.querySelector<HTMLElement>('td')!;
+    cell.focus();
+    window.getSelection()!.collapse(cell.firstChild, 1);
+    await userEvent.keyboard('x');
+    leave();
+    await wait(200);
+    window.dispatchEvent(new Event('focus'));
+    await wait(50);
+    await userEvent.keyboard('y');
+    await wait(200);
+    expect(view.state.doc.toString()).toContain('| cxyc ');
+  });
+
+  it('receives acknowledgements that were lost while hidden', async () => {
+    await open('');
+    view.focus();
+    await userEvent.keyboard('a');
+    await wait(30);
+    // VS Code dropped the answer to that edit and now sends the current text.
+    send({ type: 'documentChanged', version: ++version, text: 'a', refresh: true } as never);
+    await userEvent.keyboard('b');
+    await wait(30);
+    expect(view.state.doc.toString()).toBe('ab');
+    expect(edits().at(-1)).toMatchObject({ baseVersion: version, changes: [{ from: 1, to: 1, insert: 'b' }] });
+  });
+
+  it('does not disturb an edit that is still on its way', async () => {
+    await open('');
+    view.focus();
+    await userEvent.keyboard('a');
+    await wait(30);
+    send({ type: 'documentChanged', version, text: '', refresh: true } as never);
+    await wait(30);
+    expect(edits()).toHaveLength(1);
+    acknowledge();
+    await userEvent.keyboard('b');
+    await wait(30);
+    expect(edits().at(-1)).toMatchObject({ baseVersion: version, changes: [{ from: 1, to: 1, insert: 'b' }] });
+  });
+});

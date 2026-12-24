@@ -57,7 +57,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.workspace.onWillRenameFiles((event) => event.waitUntil(links.prepareRename(event.files).catch((error) => { reportLinkError(error); return new vscode.WorkspaceEdit(); }))),
     status,
     vscode.window.registerCustomEditorProvider(MarkdaEditorProvider.viewType, editor, {
-      webviewOptions: { retainContextWhenHidden: false },
+      // Rebuilding the editor on every tab switch would lose the undo history
+      // and whatever is being edited inside a table or code block.
+      webviewOptions: { retainContextWhenHidden: true },
       supportsMultipleEditorsPerDocument: true,
     }),
     vscode.window.registerTreeDataProvider('markda.outline', outline),
