@@ -515,6 +515,9 @@ const view = new EditorView({
         ...createMarkdaKeymap(),
         ...markdownKeymap,
         ...defaultKeymap,
+        { key: 'Mod-z', run: (editor) => runHistory(editor, 'undo'), preventDefault: true },
+        { key: 'Mod-y', mac: 'Mod-Shift-z', run: (editor) => runHistory(editor, 'redo'), preventDefault: true },
+        { linux: 'Ctrl-Shift-z', run: (editor) => runHistory(editor, 'redo'), preventDefault: true },
         ...historyKeymap,
         ...searchKeymap,
         indentWithTab,
@@ -4012,6 +4015,8 @@ class TableWidget extends WidgetType {
     return container;
   }
   moveTo(from: number): void { this.table = { ...this.table, from }; }
+  /** Cell sources in the order of the cells on the page. */
+  get cells(): readonly string[] { return [this.table.header, ...this.table.rows].flat(); }
   ignoreEvent(): boolean { return true; }
   destroy(): void { this.disposeEditor?.(); }
   eq(other: TableWidget): boolean {
@@ -4061,36 +4066,133 @@ function navigateEditableCell(event: KeyboardEvent, container: HTMLElement): voi
   else if (event.key === 'Enter') event.preventDefault();
 }
 
+interface EditedField { block: number; field: number; source: string }
+
+const fieldSource = (field: HTMLElement) => field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement
+  ? field.value : editablePlainText(field);
+/** What a field shows, for noticing which one an undo changed. */
+const fieldContent = (field: HTMLElement) => field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement
+  ? field.value : field.innerHTML;
+
 function runEditableHistoryShortcut(event: KeyboardEvent, editor: EditorView, flush: () => void): boolean {
   const command = historyShortcut(event);
   if (!command) return false;
   event.preventDefault();
-  const scrollTop = editor.scrollDOM.scrollTop;
-  const scrollLeft = editor.scrollDOM.scrollLeft;
+  const field = event.currentTarget as HTMLElement;
   // Commit the latest DOM value before popping history. This also covers the
-  // debounce window immediately after a keystroke. Blurring makes the widget
-  // rebuild from the restored Markdown instead of retaining stale DOM text.
+  // debounce window immediately after a keystroke.
   flush();
-  (event.currentTarget as HTMLElement | null)?.blur();
-  (command === 'undo' ? undo : redo)(editor);
-  editor.focus();
-  // CodeMirror history intentionally scrolls the restored selection into view.
-  // Nested live editors do not own that selection, so it may still point to a
-  // distant source line and make the document appear to jump on Ctrl+Z. Keep the
-  // viewport where the user invoked Undo/Redo; the widget itself is rebuilt from
-  // the restored Markdown above.
-  const restoreScroll = () => {
-    editor.scrollDOM.scrollTop = scrollTop;
-    editor.scrollDOM.scrollLeft = scrollLeft;
-  };
-  restoreScroll();
-  requestAnimationFrame(() => {
-    restoreScroll();
-    // A theme can change the restored widget's metrics. CodeMirror may finish
-    // measuring that replacement one frame later, so restore once more after
-    // its geometry update instead of allowing Undo to nudge the viewport.
-    requestAnimationFrame(restoreScroll);
+  const block = field.closest<HTMLElement>('.markda-selectable-block');
+  runHistory(editor, command, block ? {
+    block: Number(block.dataset.markdaSourceFrom), field: blockFields(block).indexOf(field), source: fieldSource(field),
+  } : undefined);
+  return true;
+}
+
+/**
+ * Undoes or redoes one step and puts the caret where the text changed.
+ *
+ * CodeMirror restores the main selection, but an edit in a table cell or code
+ * block does not own it: it is wherever the caret was before, often at the top
+ * of the document. Following it would scroll there and send the next keys there.
+ */
+function runHistory(editor: EditorView, command: 'undo' | 'redo', edited?: EditedField): boolean {
+  let transaction: Transaction | undefined;
+  const available = (command === 'undo' ? undo : redo)({
+    state: editor.state, dispatch: (value) => { transaction = value; },
   });
+  if (!available || !transaction) return false;
+  const { changes, state, newSelection } = transaction;
+  // Blurring makes the block rebuild from the restored Markdown.
+  if (edited) (document.activeElement as HTMLElement | null)?.blur();
+  const before = new Map(Array.from(editor.contentDOM.querySelectorAll<HTMLElement>('.markda-selectable-block'), (block) => [
+    changes.mapPos(Number(block.dataset.markdaSourceFrom), 1),
+    blockFields(block).map((field) => ({ content: fieldContent(field), text: field.textContent ?? '' })),
+  ]));
+  // A table that is off screen has no cells on the page to compare.
+  const tables = new Map<number, readonly string[]>();
+  for (const cursor = editor.state.field(blockDecorationsField).iter(); cursor.value; cursor.next()) {
+    const widget: unknown = cursor.value.spec.widget;
+    if (widget instanceof SelectableBlockWidget && widget.inner instanceof TableWidget) {
+      tables.set(changes.mapPos(cursor.from, 1), widget.inner.cells);
+    }
+  }
+  // Stay here for now. Rendering the main selection first would remove the
+  // edited block from the page for a moment.
+  const snapshot = editor.scrollSnapshot().map(changes);
+  editor.dispatch([transaction, state.update(snapshot ? { effects: snapshot } : {})]);
+  let from = state.doc.length;
+  let to = 0;
+  changes.iterChangedRanges((_fromA, _toA, fromB, toB) => { from = Math.min(from, fromB); to = Math.max(to, toB); });
+  // The refresh of the changed blocks is already queued.
+  queueMicrotask(() => {
+    let changed: number | undefined;
+    let cell: { index: number; offset: number } | undefined;
+    editor.state.field(blockDecorationsField).between(from, to, (start, end, decoration) => {
+      const inside = from === to ? from > start && from <= end : to > start && from < end;
+      const widget: unknown = decoration.spec.widget;
+      if (!inside || changed !== undefined || !(widget instanceof SelectableBlockWidget)) return;
+      changed = start;
+      if (widget.inner instanceof TableWidget) cell = changedCell(tables.get(start), widget.inner.cells);
+    });
+    if (changed === undefined) {
+      editor.dispatch({ selection: newSelection, scrollIntoView: true });
+      editor.focus();
+      return;
+    }
+    const origin = edited && changes.mapPos(edited.block, 1) === changed ? edited : undefined;
+    if (focusChangedField(changed, before.get(changed), origin, cell)) return;
+    // The change is off screen. Show it first.
+    const target = changed;
+    editor.dispatch({ selection: EditorSelection.cursor(target), effects: EditorView.scrollIntoView(target, { y: 'center' }) });
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!focusChangedField(target, undefined, undefined, cell)) editor.focus();
+    }));
+  });
+  return true;
+}
+
+function changedCell(before: readonly string[] | undefined, after: readonly string[]): { index: number; offset: number } | undefined {
+  if (before?.length !== after.length) return undefined;
+  const index = after.findIndex((source, position) => source !== before[position]);
+  if (index < 0) return undefined;
+  const change = findMinimalChange(before[index]!, after[index]!);
+  return { index, offset: change.from + change.insert.length };
+}
+
+function focusChangedField(
+  from: number, before: { content: string; text: string }[] | undefined, origin: EditedField | undefined,
+  cell: { index: number; offset: number } | undefined,
+): boolean {
+  const block = view.dom.querySelector<HTMLElement>(`.markda-selectable-block[data-markda-source-from="${from}"]`);
+  const fields = block ? blockFields(block) : [];
+  if (!block || !fields.length) return false;
+  const changed = fields.flatMap((field, index) => (
+    before?.length === fields.length && fieldContent(field) !== before[index]!.content ? [index] : []
+  ));
+  const knownCell = cell && cell.index < fields.length ? cell : undefined;
+  const index = origin && (changed.includes(origin.field) || !changed.length) ? origin.field
+    : knownCell?.index ?? changed[0] ?? fields.findIndex((field) => !(field instanceof HTMLInputElement));
+  const field = fields[Math.max(0, Math.min(index, fields.length - 1))]!;
+  const text = field.textContent ?? '';
+  // A formula shows its source editor only while it is being edited.
+  if (field.closest('[hidden]')) block.querySelector<HTMLElement>('[role="button"]')?.click();
+  field.focus({ preventScroll: true });
+  if (document.activeElement !== field) return false;
+  const source = fieldSource(field);
+  const changeEnd = (previous: string, current: string) => {
+    const change = findMinimalChange(previous, current);
+    return change.from + change.insert.length;
+  };
+  const previous = before?.[index]?.text;
+  const offset = origin?.field === index ? changeEnd(origin.source, source)
+    : knownCell?.index === index ? knownCell.offset
+    : previous !== undefined ? sourceOffsetOfRendered(source, text, changeEnd(previous, text)) : source.length;
+  if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) field.setSelectionRange(offset, offset);
+  else restoreCodeSelection(field, offset);
+  const frame = view.scrollDOM.getBoundingClientRect();
+  const box = field.getBoundingClientRect();
+  if (box.bottom < frame.top || box.top > frame.bottom) field.scrollIntoView({ block: 'nearest' });
   return true;
 }
 

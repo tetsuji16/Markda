@@ -2,6 +2,15 @@
 
 All notable changes to Markda are documented in this file.
 
+## 0.1.53 - 2026-12-24
+
+- Ctrl+Z and Ctrl+Y in a table cell, code block, callout, footnote, HTML block,
+  or formula keep the caret there, at the text that changed. The second Ctrl+Z
+  no longer jumps to the top of the document, and what you type next no longer
+  ends up in the first heading.
+- Pressing Ctrl+Z in a paragraph to undo an edit in a table or another block
+  goes to that edit instead of the place where the caret was before.
+
 ## 0.1.52 - 2026-12-24
 
 - Switching to another tab and back no longer sends the caret and the view to
