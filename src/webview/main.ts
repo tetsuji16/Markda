@@ -4589,20 +4589,23 @@ function beginLivePreviewPointer(event: MouseEvent, editor: EditorView): boolean
         if (generation !== livePreviewPointerGeneration || !editor.dom.isConnected) return;
         editor.dispatch({ effects: settleLivePreview.of(generation) });
         ownerWindow.requestAnimationFrame(() => {
-          if (generation !== livePreviewPointerGeneration || !editor.dom.isConnected) return;
+          // A shortcut can move focus to search between the click and this
+          // frame. Never reclaim focus or realign a newer selection.
+          if (generation !== livePreviewPointerGeneration || !editor.dom.isConnected || !editor.hasFocus
+            || editor.state.doc !== documentAtStart || (!dragged && editor.state.selection.main.head !== anchor)) return;
           // Settling can reveal Markdown markers and change line geometry without
           // changing the logical selection. CodeMirror's drawn selection layer
           // only refreshes for selection/viewport updates, so explicitly set the
           // unchanged selection after the new geometry has been measured. This
           // removes stale rectangles that otherwise make a two-line drag appear
           // to select both the old and the new line positions.
-          editor.dispatch({ selection: editor.state.selection, userEvent: 'select.pointer' });
+          // This is a redraw, not a fresh pointer press (which can take focus).
+          editor.dispatch({ selection: editor.state.selection });
           syncNativeSelection(editor);
           // Revealed or hidden markers can wrap lines above the pointer
           // differently. Keep the pressed text where the user pressed it.
           const settledTop = editor.coordsAtPos(editor.state.selection.main.head)?.top;
-          if (!dragged && editor.state.doc === documentAtStart && editor.state.selection.main.head === anchor
-            && pressedTop !== undefined && settledTop !== undefined && Math.abs(settledTop - pressedTop) > 1) {
+          if (!dragged && pressedTop !== undefined && settledTop !== undefined && Math.abs(settledTop - pressedTop) > 1) {
             editor.scrollDOM.scrollTop += settledTop - pressedTop;
           }
         });

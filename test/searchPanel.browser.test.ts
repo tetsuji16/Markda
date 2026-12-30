@@ -66,6 +66,7 @@ describe('VS Code-style document search in Chromium', () => {
       expect(control.getBoundingClientRect().height).toBe(24);
     }
 
+    expect(document.activeElement).toBe(search);
     await userEvent.keyboard('alpha');
     await settle();
     expect(document.querySelectorAll('.cm-searchMatch')).toHaveLength(3);
