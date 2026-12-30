@@ -938,9 +938,10 @@ function onEditorUpdate(update: ViewUpdate): void {
   if (update.docChanged || update.selectionSet) updateDocumentStatus();
   if (update.docChanged || update.selectionSet || update.focusChanged) updateSelectionToolbar();
   const mode = update.state.field(modeField);
-  const pointerSelection = update.transactions.some((transaction) => transaction.isUserEvent('select.pointer'));
+  const directSelection = update.transactions.some((transaction) =>
+    transaction.isUserEvent('select.pointer') || transaction.isUserEvent('select.widget'));
   if (mode.typewriterMode && update.selectionSet && settings.typewriterKeepCentered
-    && !pointerSelection && !selectionToolbarCommandActive) {
+    && !directSelection && !selectionToolbarCommandActive && !update.startState.selection.eq(update.state.selection)) {
     view.dispatch({ effects: EditorView.scrollIntoView(update.state.selection.main.head, { y: 'center' }) });
   }
 }
@@ -2822,11 +2823,11 @@ class ThematicBreakWidget extends WidgetType {
     rule.title = t('horizontalRule');
     rule.addEventListener('click', () => {
       livePreviewSelectionFocused = true;
-      this.editor.dispatch({ selection: EditorSelection.cursor(this.from) });
+      this.editor.dispatch({ selection: EditorSelection.cursor(this.from), userEvent: 'select.widget' });
       this.editor.focus();
       requestAnimationFrame(() => {
         if (this.editor.dom.isConnected) {
-          this.editor.dispatch({ selection: EditorSelection.cursor(this.from) });
+          this.editor.dispatch({ selection: EditorSelection.cursor(this.from), userEvent: 'select.widget' });
         }
       });
     });
@@ -3018,7 +3019,7 @@ class InlineImageWidget extends WidgetType {
       if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
       livePreviewSelectionFocused = true;
-      this.editor.dispatch({ selection: EditorSelection.cursor(this.from + 2) });
+      this.editor.dispatch({ selection: EditorSelection.cursor(this.from + 2), userEvent: 'select.widget' });
       this.editor.focus();
     };
     container.addEventListener('click', edit);
@@ -3047,7 +3048,7 @@ class FootnoteReferenceWidget extends WidgetType {
       if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
       livePreviewSelectionFocused = true;
-      this.editor.dispatch({ selection: EditorSelection.cursor(this.from + 2) });
+      this.editor.dispatch({ selection: EditorSelection.cursor(this.from + 2), userEvent: 'select.widget' });
       this.editor.focus();
     };
     reference.addEventListener('click', edit);
@@ -3076,7 +3077,7 @@ class InlineHtmlWidget extends WidgetType {
       if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
       livePreviewSelectionFocused = true;
-      this.editor.dispatch({ selection: EditorSelection.cursor(this.from + 1) });
+      this.editor.dispatch({ selection: EditorSelection.cursor(this.from + 1), userEvent: 'select.widget' });
       this.editor.focus();
     };
     container.addEventListener('click', edit);
@@ -3102,7 +3103,7 @@ class EntityWidget extends WidgetType {
     value.textContent = decoded;
     const edit = () => {
       livePreviewSelectionFocused = true;
-      this.editor.dispatch({ selection: EditorSelection.cursor(this.from + 1) });
+      this.editor.dispatch({ selection: EditorSelection.cursor(this.from + 1), userEvent: 'select.widget' });
       this.editor.focus();
     };
     value.addEventListener('click', edit);
@@ -4282,7 +4283,7 @@ class MathWidget extends WidgetType {
       const edit = () => {
         const position = Math.min(this.from! + 1, this.editor!.state.doc.length);
         livePreviewSelectionFocused = true;
-        this.editor!.dispatch({ selection: EditorSelection.cursor(position) });
+        this.editor!.dispatch({ selection: EditorSelection.cursor(position), userEvent: 'select.widget' });
         this.editor!.focus();
       };
       element.addEventListener('click', edit);
@@ -4595,12 +4596,13 @@ function beginLivePreviewPointer(event: MouseEvent, editor: EditorView): boolean
           // unchanged selection after the new geometry has been measured. This
           // removes stale rectangles that otherwise make a two-line drag appear
           // to select both the old and the new line positions.
-          editor.dispatch({ selection: editor.state.selection });
+          editor.dispatch({ selection: editor.state.selection, userEvent: 'select.pointer' });
           syncNativeSelection(editor);
           // Revealed or hidden markers can wrap lines above the pointer
           // differently. Keep the pressed text where the user pressed it.
           const settledTop = editor.coordsAtPos(editor.state.selection.main.head)?.top;
-          if (!dragged && pressedTop !== undefined && settledTop !== undefined && Math.abs(settledTop - pressedTop) > 1) {
+          if (!dragged && editor.state.doc === documentAtStart && editor.state.selection.main.head === anchor
+            && pressedTop !== undefined && settledTop !== undefined && Math.abs(settledTop - pressedTop) > 1) {
             editor.scrollDOM.scrollTop += settledTop - pressedTop;
           }
         });

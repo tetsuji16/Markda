@@ -2,6 +2,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
+import { userEvent } from '@vitest/browser/context';
 
 async function settle(): Promise<void> {
   await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -94,7 +95,7 @@ describe('rendered math and Mermaid editing in Chromium', () => {
     expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'save', text: expect.stringContaining('A-->C'),
     }));
-    const scrollDocument = Array.from({ length: 80 }, (_, index) => `Stable line ${index + 1} has enough text to select.`).join('\n');
+    const scrollDocument = Array.from({ length: 80 }, (_, index) => `Stable line ${index + 1} has enough text to select.`).join('\n\n');
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: scrollDocument }, selection: { anchor: 0 } });
     await settle();
     const selectionToolbar = document.querySelector<HTMLElement>('#selection-toolbar')!;
@@ -102,12 +103,26 @@ describe('rendered math and Mermaid editing in Chromium', () => {
     toggleTypewriter.click();
     expect(toggleTypewriter.getAttribute('aria-pressed')).toBe('true');
 
-    const middle = view.state.doc.line(40);
+    const middle = view.state.doc.line(41);
     view.dispatch({ effects: EditorView.scrollIntoView(middle.from, { y: 'center' }) });
     await settle();
     expect(view.scrollDOM.scrollTop).toBeGreaterThan(0);
     const visibleScrollTop = view.scrollDOM.scrollTop;
-    const pointerSelection = view.state.doc.line(48);
+    const scrollRequest = vi.spyOn(EditorView, 'scrollIntoView');
+    for (const number of [35, 47]) {
+      const line = view.state.doc.line(number);
+      const element = view.domAtPos(line.from + 2).node.parentElement!.closest('.cm-line')!;
+      const top = view.coordsAtPos(line.from)!.top;
+      await userEvent.click(element);
+      await settle();
+      await settle();
+      expect(scrollRequest).not.toHaveBeenCalledWith(expect.any(Number), { y: 'center' });
+      expect(view.state.doc.lineAt(view.state.selection.main.head).number).toBe(number);
+      expect(view.scrollDOM.scrollTop).toBe(visibleScrollTop);
+      expect(Math.abs(view.coordsAtPos(line.from)!.top - top)).toBeLessThanOrEqual(1);
+    }
+    scrollRequest.mockRestore();
+    const pointerSelection = view.state.doc.line(49);
     view.dispatch({ selection: { anchor: pointerSelection.from + 2 }, userEvent: 'select.pointer' });
     await settle();
     expect(view.scrollDOM.scrollTop).toBe(visibleScrollTop);

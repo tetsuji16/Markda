@@ -2,6 +2,12 @@
 
 All notable changes to Markda are documented in this file.
 
+## 0.1.55 - 2026-12-30
+
+- Keep the clicked line in place in typewriter mode, including when opening
+  inline content for editing. A delayed click no longer scrolls a new caret
+  back to the previous click position.
+
 ## 0.1.53 - 2026-12-24
 
 - Ctrl+Z and Ctrl+Y in a table cell, code block, callout, footnote, HTML block,
